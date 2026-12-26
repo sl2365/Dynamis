@@ -26,6 +26,7 @@ inline float radioFontSize(const juce::ToggleButton& button)
 
 // Smaller solid sequencer status LEDs share this size with their hit test.
 inline constexpr float smallSequencerDiameter = 8.0f;
+inline constexpr float modulePowerDiameter = 8.0f;
 inline float labelLedDiameter(const juce::ToggleButton& button)
 {
     return static_cast<bool>(button.getProperties().getWithDefault("smallSequencerLed", false))
@@ -49,9 +50,21 @@ public:
             const auto radius = smallSequencerDiameter * 0.5f;
             return delta.x * delta.x + delta.y * delta.y <= radius * radius;
         }
+        const bool status = static_cast<bool>(getProperties().getWithDefault("statusLedOnly", false));
+        const bool power = static_cast<bool>(getProperties().getWithDefault("ledOnly", false));
+        if (status || power)
+        {
+            const bool module = static_cast<bool>(getProperties().getWithDefault("modulePowerLed", false));
+            const float d = module ? modulePowerDiameter : juce::jmin(getWidth(), getHeight()) - 6.0f;
+            const float left = (getWidth() - d) * 0.5f;
+            return x >= std::floor(left) && x < std::ceil(left + d)
+                && y >= std::floor((getHeight() - d) * 0.5f)
+                && y < std::ceil((getHeight() + d) * 0.5f);
+        }
         const bool compact = static_cast<bool>(getProperties().getWithDefault("compactRadioToggle", false));
+        const bool harmony = static_cast<bool>(getProperties().getWithDefault("harmonyRadioStyle", false));
         const bool sequencer = static_cast<bool>(getProperties().getWithDefault("sequencerLabelStyle", false));
-        const juce::Font font(compact ? juce::FontOptions(radioFontSize(*this), juce::Font::bold)
+        const juce::Font font((compact || harmony) ? juce::FontOptions(compact ? radioFontSize(*this) : optionFontSize, juce::Font::bold)
             : sequencer ? juce::FontOptions(10.5f, juce::Font::bold) : juce::FontOptions(11.0f));
         const float textWidth = juce::GlyphArrangement::getStringWidth(font, getButtonText());
         const float fixedCentre = compact ? centreX : static_cast<float>(getProperties().getWithDefault("fixedLedCentreX", -1.0f));
@@ -83,23 +96,22 @@ inline void configure(juce::ToggleButton& button)
 
 inline void draw(juce::Graphics& g, juce::ToggleButton& button,
                  bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown,
-                 const std::function<juce::Colour(juce::Colour)>& resolve = {},
-                 bool visuallyDimmed = false)
+                 const std::function<juce::Colour(juce::Colour)>& resolve = {})
 {
     const auto ink = [&resolve](juce::Colour c) { return resolve ? resolve(c) : c; };
     const auto bounds = button.getLocalBounds().toFloat();
     const bool active = button.getToggleState();
-    const bool enabled = button.isEnabled() && !visuallyDimmed;
+    const bool enabled = button.isEnabled();
     auto activeColour = juce::Colour(0xffffad42);
     const auto configuredColour = button.getProperties()
         .getWithDefault("activeColour", juce::var()).toString();
     if (configuredColour.isNotEmpty())
         activeColour = juce::Colour::fromString(configuredColour);
 
-    activeColour = ink(visuallyDimmed ? juce::Colour(0xff596069) : activeColour);
-    if (shouldDrawButtonAsHighlighted && !visuallyDimmed)
+    activeColour = ink(activeColour);
+    if (shouldDrawButtonAsHighlighted)
         activeColour = activeColour.brighter(0.10f);
-    if (shouldDrawButtonAsDown && !visuallyDimmed)
+    if (shouldDrawButtonAsDown)
         activeColour = activeColour.darker(0.15f);
 
     const juce::Font toggleFont(juce::FontOptions(radioFontSize(button), juce::Font::bold));
@@ -123,7 +135,7 @@ inline void draw(juce::Graphics& g, juce::ToggleButton& button,
         g.fillEllipse(ledBounds.reduced(2.5f));
     }
 
-    g.setColour(enabled
+    g.setColour(button.isEnabled()
         ? button.findColour(juce::ToggleButton::textColourId)
         : ink(textColour()).darker(0.35f));
     g.setFont(toggleFont);

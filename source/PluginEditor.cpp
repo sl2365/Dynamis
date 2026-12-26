@@ -1,21 +1,22 @@
 #include "PluginEditor.h"
 #include "ThemeBackdrop.h"
-#include "MidiLearnIcon.h"
-#include "CompactRadioStyle.h"
 #include "SharedHeaderLayout.h"
+#include "MidiLearnIcon.h"
 #include <BinaryData.h>
 #include <algorithm>
 #include <cmath>
-#include <iterator>
 
 namespace
 {
+const juce::Colour themeColour(0xff0c4346);
 const juce::Colour knobTrackColour(0xff343940);
 const juce::Colour knobBodyColour(0xff2b3036);
 const juce::Colour knobLabelColour(0xff8d949e);
 const juce::Colour knobValueColour(knobLabelColour.brighter(0.18f));
 const juce::Colour controlAccentColour(0xff65cbb9);
 const juce::Colour knobIndicatorColour(0xffd2b84f);
+const juce::Colour tempoSyncLedColour(0xff55c96b);
+const juce::Colour linkLedColour(0xffffad42);
 const juce::Colour bipolarLedColour(0xffd96b72);
 const juce::Colour unipolarNegativeLedColour(0xff8f68cf);
 const juce::Colour powerLedColour(0xff82d16a);
@@ -45,60 +46,8 @@ struct ScopedSequencerGraphicsDim
     { if (dim) graphics.beginTransparencyLayer(sequencerDisabledOpacity); }
     ~ScopedSequencerGraphicsDim() { if (dim) graphics.endTransparencyLayer(); }
 };
-// Shared discrete LED renderer. Index zero is the first illuminated cell:
-// bottom for signal peaks, top for vertical GR, left for horizontal GR.
-// Cells occupy the same dB scale as the former continuous meter.
-void paintDynamicsMeter(juce::Graphics& g, const templateTheme::Palette& palette,
-                        juce::Rectangle<float> bounds, float fraction,
-                        bool gainReduction, bool horizontal = false,
-                        bool overload = false, bool enabled = true, float heldFraction = 0.0f,
-                        bool boost = false, bool heldBoost = false)
-{
-    const int count = horizontal ? 18 : 30;
-    const float extent = horizontal ? bounds.getWidth() : bounds.getHeight();
-    const float pitch = extent / static_cast<float>(count);
-    constexpr float gap = 1.2f;
-    const int lit = std::isfinite(fraction)
-        ? static_cast<int>(std::ceil(juce::jlimit(0.0f, 1.0f, fraction)
-                                     * static_cast<float>(count))) : 0;
-    const int heldCell = enabled && std::isfinite(heldFraction) && heldFraction > 0.0f
-        ? juce::jlimit(0, count - 1, static_cast<int>(std::ceil(juce::jlimit(0.0f, 1.0f, heldFraction)
-                                    * static_cast<float>(count))) - 1) : -1;
-    const auto background = templateTheme::colour(palette, templateTheme::meterBackground);
-    const auto signal = templateTheme::colour(palette, templateTheme::meterSignal);
-    const auto warning = templateTheme::colour(palette, templateTheme::meterWarning);
-    const auto clip = templateTheme::colour(palette, templateTheme::meterClip);
-    const auto reduction = templateTheme::colour(palette, templateTheme::meterReduction);
-    const auto holdHighlight = templateTheme::colour(palette, templateTheme::meterHoldHighlight);
-    g.setColour(background);
-    g.fillRect(bounds);
-    for (int i = 0; i < count; ++i)
-    {
-        const float index = static_cast<float>(i);
-        auto colour = gainReduction ? (boost ? signal : reduction)
-            : signal.interpolatedWith(warning, juce::jlimit(0.0f, 1.0f,
-                  (index / static_cast<float>(count) - 0.7f) / 0.2f));
-        const bool clippedCell = !gainReduction && i == count - 1 && (overload || heldFraction > 1.0f);
-        if (clippedCell) colour = clip;
-        const float intensity = i < lit && enabled ? 1.0f : enabled ? 0.15f : 0.07f;
-        const auto marker = gainReduction ? (heldBoost ? signal : reduction) : colour;
-        g.setColour(i == heldCell
-            ? (clippedCell ? clip.brighter(0.25f)
-                           : marker.interpolatedWith(holdHighlight, 0.65f))
-            : background.interpolatedWith(colour, intensity));
-        const float position = index * pitch + gap * 0.5f;
-        if (horizontal)
-            g.fillRect(bounds.getX() + position, bounds.getY(),
-                       pitch - gap, bounds.getHeight());
-        else
-            g.fillRect(bounds.getX(), gainReduction ? bounds.getY() + position
-                       : bounds.getBottom() - position - (pitch - gap),
-                       bounds.getWidth(), pitch - gap);
-    }
-}
-
-constexpr auto presetFileExtension = ".dynamispreset";
-constexpr auto sequencerTargetDragPrefix = "dynamis-sequencer-target:";
+constexpr auto presetFileExtension = ".transformpreset";
+constexpr auto sequencerTargetDragPrefix = "transform-sequencer-target:";
 
 juce::String parameterHelp(const juce::String& title,
                            const juce::String& description)
@@ -107,6 +56,52 @@ juce::String parameterHelp(const juce::String& title,
     // label handle longer descriptions. Normalize embedded line breaks.
     return title.toUpperCase() + " | "
         + description.replaceCharacters("\r\n", "  ").trim();
+}
+
+// Resolve the public control before its JUCE-created value labels or other
+// children. A labelled control and its heading must show identical help.
+juce::String componentHelp(juce::Component* source,
+                           const juce::Component& boundary)
+{
+    for (auto* component = source;
+         component != nullptr && component != &boundary;
+         component = component->getParentComponent())
+    {
+        if (dynamic_cast<juce::ComboBox*>(component) == nullptr
+            && dynamic_cast<juce::Slider*>(component) == nullptr)
+            continue;
+        if (auto* client = dynamic_cast<juce::TooltipClient*>(component))
+        {
+            const auto description = client->getTooltip().trim();
+            if (description.isNotEmpty())
+            {
+                const auto title = component->getName().trim();
+                return title.isNotEmpty() ? parameterHelp(title, description)
+                                          : description;
+            }
+        }
+    }
+
+    juce::String unnamedHelp;
+    for (auto* component = source;
+         component != nullptr && component != &boundary;
+         component = component->getParentComponent())
+    {
+        if (auto* client = dynamic_cast<juce::TooltipClient*>(component))
+        {
+            const auto description = client->getTooltip().trim();
+            if (description.isEmpty())
+                continue;
+            const auto title = component->getName().trim();
+            if (title.isNotEmpty())
+                return parameterHelp(title, description);
+            if (unnamedHelp.isEmpty())
+                unnamedHelp = description;
+        }
+    }
+    // Never invent a product name or use the currently displayed choice as
+    // a parameter title. Unnamed standalone help needs no title prefix.
+    return unnamedHelp;
 }
 
 juce::Array<juce::File> presetFilesInFolder(const juce::File& folder)
@@ -154,8 +149,45 @@ juce::Path makeStarPath(juce::Rectangle<float> bounds)
     return path;
 }
 
+juce::Colour filterColourForId(int filterIndex, int typeId)
+{
+    static constexpr std::array<juce::uint32, 8> filterOneColours
+    {
+        0xff1479b8, 0xff159b91, 0xff3d6406, 0xffa46c3f,
+        0xffc14521, 0xff5968d8, 0xff82436e, 0xff6e5fa8
+    };
+    static constexpr std::array<juce::uint32, 8> filterTwoColours
+    {
+        0xff82436e, 0xffb04378, 0xffc23d82, 0xff6e5fa8,
+        0xff5968d8, 0xff159b91, 0xffa46c3f, 0xffc14521
+    };
+    const auto& colours = filterIndex == 2 ? filterTwoColours
+                                            : filterOneColours;
+    return juce::Colour(colours[static_cast<size_t>(juce::jlimit(
+        0, static_cast<int>(colours.size()) - 1, typeId))]);
+}
+
+// Both surrounds share one artwork mapping in unscaled editor coordinates.
+// Their independent rounded clips leave the gap and dark control panels intact.
+// Decode once for each editor. No static Image or ImageCache lifetime may
+// extend beyond destruction of the editor and unloading of the VST3.
+juce::Image loadThemeBackgroundImage()
+{
+#if TRANSFORM_HAS_BACKGROUND_PNG
+    return juce::ImageFileFormat::loadFrom(BinaryData::background_png, static_cast<size_t>(BinaryData::background_pngSize));
+#elif TRANSFORM_HAS_BACKGROUND
+    return juce::ImageFileFormat::loadFrom(
+        BinaryData::transform_background_jpg,
+        static_cast<size_t>(BinaryData::transform_background_jpgSize));
+#else
+    return {};
+#endif
+}
+
 struct InterfaceSettings
 {
+    int scalePercent = 100;
+    double themePercent = 50.0;
     bool sequencerOpen = false;
     bool sequencerAnimate = false;
 };
@@ -163,7 +195,7 @@ struct InterfaceSettings
 InterfaceSettings loadInterfaceSettings()
 {
     InterfaceSettings settings;
-    const auto file = DynamisAudioProcessor::getSettingsDirectory()
+    const auto file = TransformAudioProcessor::getSettingsDirectory()
         .getChildFile("Settings.ini");
     if (! file.existsAsFile())
         return settings;
@@ -187,7 +219,12 @@ InterfaceSettings loadInterfaceSettings()
             continue;
         const auto key = line.substring(0, separator).trim();
         const auto value = line.substring(separator + 1).trim();
-        if (key.equalsIgnoreCase("SequencerOpen"))
+        if (key.equalsIgnoreCase("ScalePercent"))
+            settings.scalePercent = juce::jlimit(75, 300, value.getIntValue());
+        else if (key.equalsIgnoreCase("ThemePercent"))
+            settings.themePercent = juce::jlimit(0.0, 100.0,
+                                                  static_cast<double>(value.getFloatValue()));
+        else if (key.equalsIgnoreCase("SequencerOpen"))
             settings.sequencerOpen = value.getIntValue() != 0;
         else if (key.equalsIgnoreCase("SequencerAnimate"))
             settings.sequencerAnimate = value.getIntValue() != 0;
@@ -303,7 +340,7 @@ private:
 };
 }
 
-class DynamisAudioProcessorEditor::FolderTreeItem final
+class TransformAudioProcessorEditor::FolderTreeItem final
     : public juce::TreeViewItem
 {
 public:
@@ -444,7 +481,7 @@ void setParameterActualValue(juce::RangedAudioParameter* parameter,
 }
 }
 
-class DynamisAudioProcessorEditor::SequencerPanel final
+class TransformAudioProcessorEditor::SequencerPanel final
     : public juce::Component
 {
 public:
@@ -452,7 +489,7 @@ public:
                            public juce::SettableTooltipClient
     {
     public:
-        StepGrid(DynamisAudioProcessor& audioProcessor,
+        StepGrid(TransformAudioProcessor& audioProcessor,
                  LookAndFeel& sharedLookAndFeelToUse,
                  LookAndFeel& compactLookAndFeelToUse,
                  std::function<void(const juce::String&)> helpCallback, int bank)
@@ -460,26 +497,26 @@ public:
               sharedPopupLookAndFeel(sharedLookAndFeelToUse),
               compactPopupLookAndFeel(compactLookAndFeelToUse), stepHelp(std::move(helpCallback))
         {
-            for (int step = 0; step < templatefx::sequencer::stepCount; ++step)
+            for (int step = 0; step < transform::sequencer::stepCount; ++step)
             {
                 steps[static_cast<size_t>(step)]
                     = processor.parameters.getParameter(
-                        templatefx::sequencer::stepParameterId(step, bankIndex));
+                        transform::sequencer::stepParameterId(step, bankIndex));
                 gateSteps[static_cast<size_t>(step)]
                     = processor.parameters.getParameter(
-                        templatefx::sequencer::gateStepParameterId(step));
+                        transform::sequencer::gateStepParameterId(step));
             }
             masterPower = processor.parameters.getRawParameterValue("sequencerMasterEnabled");
-            bankPower = processor.parameters.getRawParameterValue(templatefx::sequencer::bankId("sequencerEnabled", bankIndex));
+            bankPower = processor.parameters.getRawParameterValue(transform::sequencer::bankId("sequencerEnabled", bankIndex));
             gateModeValue = processor.parameters.getRawParameterValue("sequencerGateMode");
-            start = processor.parameters.getRawParameterValue(templatefx::sequencer::bankId("sequencerStart", bankIndex));
-            end = processor.parameters.getRawParameterValue(templatefx::sequencer::bankId("sequencerEnd", bankIndex));
-            peak = processor.parameters.getRawParameterValue(templatefx::sequencer::bankId("sequencerPeak", bankIndex));
-            move = processor.parameters.getRawParameterValue(templatefx::sequencer::bankId("sequencerMove", bankIndex));
+            start = processor.parameters.getRawParameterValue(transform::sequencer::bankId("sequencerStart", bankIndex));
+            end = processor.parameters.getRawParameterValue(transform::sequencer::bankId("sequencerEnd", bankIndex));
+            peak = processor.parameters.getRawParameterValue(transform::sequencer::bankId("sequencerPeak", bankIndex));
+            move = processor.parameters.getRawParameterValue(transform::sequencer::bankId("sequencerMove", bankIndex));
             attack = processor.parameters.getRawParameterValue(
-                templatefx::sequencer::bankId("sequencerAttack", bankIndex));
+                transform::sequencer::bankId("sequencerAttack", bankIndex));
             release = processor.parameters.getRawParameterValue(
-                templatefx::sequencer::bankId("sequencerRelease", bankIndex));
+                transform::sequencer::bankId("sequencerRelease", bankIndex));
             setMouseCursor(juce::MouseCursor::NormalCursor);
             setTooltip("Click or drag vertically to set the sequencer steps; scroll to adjust; hold Shift before dragging or scrolling for fine adjustment");
         }
@@ -507,7 +544,7 @@ public:
             graphics.fillRoundedRectangle(whole, 5.0f);
             const auto graph = graphBounds();
             const float columnWidth = graph.getWidth()
-                                    / templatefx::sequencer::stepCount;
+                                    / transform::sequencer::stepCount;
             const bool isBipolar = polarityMode == 1;
             const bool isNegative = polarityMode == 2;
             const int first = juce::jlimit(0, 30,
@@ -524,10 +561,10 @@ public:
             if (! bankOn)
                 graphics.beginTransparencyLayer(0.48f);
 
-            std::array<float, templatefx::sequencer::stepCount> values {};
+            std::array<float, transform::sequencer::stepCount> values {};
             float patternMinimum = 1.0f;
             float patternMaximum = 0.0f;
-            for (int step = 0; step < templatefx::sequencer::stepCount; ++step)
+            for (int step = 0; step < transform::sequencer::stepCount; ++step)
             {
                 const auto index = static_cast<size_t>(step);
                 values[index] = steps[index] != nullptr
@@ -539,7 +576,7 @@ public:
             const float peakValue = peak != nullptr ? peak->load() : 0.0f;
             const float moveValue = move != nullptr ? move->load() : 0.0f;
             for (auto& value : values)
-                value = templatefx::sequencer::applyDepthOffset(
+                value = transform::sequencer::applyDepthOffset(
                     value, patternMinimum, patternMaximum,
                     peakValue, moveValue, isBipolar);
 
@@ -568,7 +605,7 @@ public:
             }
 
             graphics.setFont(juce::FontOptions(10.5f, juce::Font::bold));
-            for (int step = 0; step < templatefx::sequencer::stepCount; ++step)
+            for (int step = 0; step < transform::sequencer::stepCount; ++step)
             {
                 const float x = graph.getX() + columnWidth * step;
                 const auto cell = juce::Rectangle<float>(
@@ -615,16 +652,16 @@ public:
                 0.0f, 1.0f, release != nullptr ? release->load() : 0.0f);
             juce::Path envelope;
             constexpr int pointsPerStep = 16;
-            for (int step = 0; step < templatefx::sequencer::stepCount; ++step)
+            for (int step = 0; step < transform::sequencer::stepCount; ++step)
             {
                 const int previous = (step - 1
-                    + templatefx::sequencer::stepCount)
-                    % templatefx::sequencer::stepCount;
+                    + transform::sequencer::stepCount)
+                    % transform::sequencer::stepCount;
                 for (int point = 0; point <= pointsPerStep; ++point)
                 {
                     const float position = static_cast<float>(point)
                                          / static_cast<float>(pointsPerStep);
-                    const float value = templatefx::sequencer::transition(
+                    const float value = transform::sequencer::transition(
                         values[static_cast<size_t>(previous)],
                         values[static_cast<size_t>(step)], position,
                         attackValue, releaseValue);
@@ -641,7 +678,7 @@ public:
             graphics.strokePath(envelope, juce::PathStrokeType(3.2f));
             graphics.setColour(accent.brighter(0.50f));
             graphics.strokePath(envelope, juce::PathStrokeType(1.35f));
-            for (int step = 0; step < templatefx::sequencer::stepCount; ++step)
+            for (int step = 0; step < transform::sequencer::stepCount; ++step)
             {
                 if (step >= first && step <= last)
                     continue;
@@ -657,7 +694,7 @@ public:
             graphics.setFont(juce::FontOptions(10.5f, juce::Font::bold));
             graphics.setColour(bankOn ? templateTheme::ink(*this, knobLabelColour)
                                       : sequencerDisabledText(*this));
-            for (int step = 0; step < templatefx::sequencer::stepCount; step += 4)
+            for (int step = 0; step < transform::sequencer::stepCount; step += 4)
                 graphics.drawText(juce::String(step + 1),
                     juce::roundToInt(graph.getX() + columnWidth * step), 0,
                     juce::roundToInt(columnWidth * 4.0f), 12,
@@ -671,8 +708,8 @@ public:
             const int gateLast = juce::jlimit(gateFirst + 1, 31, juce::roundToInt(processor.parameters.getRawParameterValue("sequencerEnd")->load()) - 1);
             const auto gateRow = gateBounds();
             const float gateColumnWidth = gateRow.getWidth()
-                                        / templatefx::sequencer::stepCount;
-            for (int step = 0; step < templatefx::sequencer::stepCount; ++step)
+                                        / transform::sequencer::stepCount;
+            for (int step = 0; step < transform::sequencer::stepCount; ++step)
             {
                 const auto index = static_cast<size_t>(step);
                 const float x = gateRow.getX() + gateColumnWidth * step;
@@ -681,28 +718,28 @@ public:
                     juce::jmax(1.0f, gateColumnWidth - 2.0f),
                     gateRow.getHeight());
                 const auto mode = gateSteps[index] != nullptr
-                    ? templatefx::sequencer::gateStepModeFromChoice(
+                    ? transform::sequencer::gateStepModeFromChoice(
                         gateSteps[index]->convertFrom0to1(
                             gateSteps[index]->getValue()))
-                    : templatefx::sequencer::GateStepMode::rest;
+                    : transform::sequencer::GateStepMode::rest;
                 const auto cellAccent = gateColour.withAlpha(
                     step == gateActive ? 0.95f : 0.72f);
 
                 graphics.setColour(templateTheme::ink(*this, juce::Colour(0xff111820)));
                 graphics.fillRoundedRectangle(cell, 2.0f);
-                if (mode == templatefx::sequencer::GateStepMode::shortStep)
+                if (mode == transform::sequencer::GateStepMode::shortStep)
                 {
                     auto fill = cell.reduced(2.0f);
                     fill.setWidth(fill.getWidth() * 0.5f);
                     graphics.setColour(cellAccent);
                     graphics.fillRoundedRectangle(fill, 1.5f);
                 }
-                else if (mode == templatefx::sequencer::GateStepMode::longStep
-                         || mode == templatefx::sequencer::GateStepMode::rest)
+                else if (mode == transform::sequencer::GateStepMode::longStep
+                         || mode == transform::sequencer::GateStepMode::rest)
                 {
                     graphics.setColour(cellAccent);
                     graphics.fillRoundedRectangle(cell.reduced(2.0f), 1.5f);
-                    if (mode == templatefx::sequencer::GateStepMode::rest)
+                    if (mode == transform::sequencer::GateStepMode::rest)
                     {
                         const auto centre = cell.getCentre();
                         const float halfWidth = cell.getWidth() * 0.22f;
@@ -724,7 +761,7 @@ public:
                 }
 
                 graphics.setColour(
-                    mode == templatefx::sequencer::GateStepMode::off
+                    mode == transform::sequencer::GateStepMode::off
                         ? templateTheme::ink(*this, knobTrackColour) : cellAccent.brighter(0.18f));
                 graphics.drawRoundedRectangle(
                     cell, 2.0f, step == gateActive ? 1.4f : 0.8f);
@@ -849,9 +886,9 @@ public:
     private:
         static int stepAt(juce::Point<float> position, juce::Rectangle<float> graph)
         {
-            return juce::jlimit(0, templatefx::sequencer::stepCount - 1,
+            return juce::jlimit(0, transform::sequencer::stepCount - 1,
                 static_cast<int>(std::floor((position.x - graph.getX()) / graph.getWidth()
-                    * templatefx::sequencer::stepCount)));
+                    * transform::sequencer::stepCount)));
         }
 
         void updateStepHelp(juce::Point<float> position)
@@ -886,7 +923,7 @@ public:
         {
             const auto inner = getLocalBounds().toFloat().reduced(5.0f);
             const float columnWidth = inner.getWidth()
-                                    / templatefx::sequencer::stepCount;
+                                    / transform::sequencer::stepCount;
             const float height = juce::jmax(
                 8.0f, std::floor(columnWidth * 0.60f));
             return { inner.getX(), inner.getBottom() - height,
@@ -897,19 +934,19 @@ public:
         {
             const auto row = gateBounds();
             const int step = juce::jlimit(
-                0, templatefx::sequencer::stepCount - 1,
+                0, transform::sequencer::stepCount - 1,
                 static_cast<int>(std::floor(
                     (position.x - row.getX()) / row.getWidth()
-                        * templatefx::sequencer::stepCount)));
+                        * transform::sequencer::stepCount)));
             auto* parameter = gateSteps[static_cast<size_t>(step)];
             if (parameter == nullptr)
                 return;
             const int current = static_cast<int>(
-                templatefx::sequencer::gateStepModeFromChoice(
+                transform::sequencer::gateStepModeFromChoice(
                     parameter->convertFrom0to1(parameter->getValue())));
             const int next = (current + 1)
                 % (static_cast<int>(
-                    templatefx::sequencer::GateStepMode::rest) + 1);
+                    transform::sequencer::GateStepMode::rest) + 1);
             setParameterActualValue(parameter, static_cast<float>(next));
             repaint();
         }
@@ -920,9 +957,9 @@ public:
             if (! graph.contains(position))
                 return;
             const float column = (position.x - graph.getX()) / graph.getWidth()
-                               * templatefx::sequencer::stepCount;
+                               * transform::sequencer::stepCount;
             const int step = juce::jlimit(0,
-                templatefx::sequencer::stepCount - 1,
+                transform::sequencer::stepCount - 1,
                 static_cast<int>(std::floor(column)));
             const bool isBipolar = polarityMode == 1;
             const bool isNegative = polarityMode == 2;
@@ -987,11 +1024,11 @@ public:
                     else if (result == 5)
                     {
                         for (int step = 0;
-                             step < templatefx::sequencer::stepCount; ++step)
+                             step < transform::sequencer::stepCount; ++step)
                         {
                             auto* parameter = grid.steps[static_cast<size_t>(step)];
                             const auto saved = grid.processor.getSavedParameterValue(
-                                templatefx::sequencer::stepParameterId(step, grid.bankIndex));
+                                transform::sequencer::stepParameterId(step, grid.bankIndex));
                             const float value = saved.has_value()
                                 ? *saved
                                 : parameter->convertFrom0to1(
@@ -1051,13 +1088,13 @@ public:
                     auto& grid = *safeThis;
                     if (result >= 1 && result <= 4)
                     {
-                        const std::array<templatefx::sequencer::GateStepMode, 4>
+                        const std::array<transform::sequencer::GateStepMode, 4>
                             modes
                             {
-                                templatefx::sequencer::GateStepMode::shortStep,
-                                templatefx::sequencer::GateStepMode::longStep,
-                                templatefx::sequencer::GateStepMode::rest,
-                                templatefx::sequencer::GateStepMode::off
+                                transform::sequencer::GateStepMode::shortStep,
+                                transform::sequencer::GateStepMode::longStep,
+                                transform::sequencer::GateStepMode::rest,
+                                transform::sequencer::GateStepMode::off
                             };
                         const auto mode = modes[static_cast<size_t>(result - 1)];
                         for (auto* parameter : grid.gateSteps)
@@ -1074,13 +1111,13 @@ public:
                     else if (result == 6)
                     {
                         for (int step = 0;
-                             step < templatefx::sequencer::stepCount; ++step)
+                             step < transform::sequencer::stepCount; ++step)
                         {
                             auto* parameter = grid.gateSteps[
                                 static_cast<size_t>(step)];
                             const auto saved = grid.processor
                                 .getSavedParameterValue(
-                                    templatefx::sequencer::gateStepParameterId(
+                                    transform::sequencer::gateStepParameterId(
                                         step));
                             const float value = saved.has_value()
                                 ? *saved
@@ -1109,15 +1146,15 @@ public:
                 });
         }
 
-        DynamisAudioProcessor& processor;
+        TransformAudioProcessor& processor;
         const int bankIndex;
         LookAndFeel& sharedPopupLookAndFeel;
         LookAndFeel& compactPopupLookAndFeel;
         std::function<void(const juce::String&)> stepHelp;
         std::array<juce::RangedAudioParameter*,
-                   templatefx::sequencer::stepCount> steps {};
+                   transform::sequencer::stepCount> steps {};
         std::array<juce::RangedAudioParameter*,
-                   templatefx::sequencer::stepCount> gateSteps {};
+                   transform::sequencer::stepCount> gateSteps {};
         std::atomic<float>* masterPower = nullptr;
         std::atomic<float>* bankPower = nullptr;
         std::atomic<float>* gateModeValue = nullptr;
@@ -1135,10 +1172,10 @@ public:
         float fineStepStart = 0.5f;
         bool editingGateRow = false;
         inline static std::array<float,
-                                 templatefx::sequencer::stepCount> clipboard {};
+                                 transform::sequencer::stepCount> clipboard {};
         inline static bool clipboardValid = false;
         inline static std::array<float,
-                                 templatefx::sequencer::stepCount>
+                                 transform::sequencer::stepCount>
             gateClipboard {};
         inline static bool gateClipboardValid = false;
     };
@@ -1148,27 +1185,27 @@ public:
                              public juce::SettableTooltipClient
     {
     public:
-        TargetList(DynamisAudioProcessor& audioProcessor,
+        TargetList(TransformAudioProcessor& audioProcessor,
                    std::function<void(const juce::String&)> helpCallback,
                    std::function<juce::Colour()> themeAccentProvider, int bank)
             : processor(audioProcessor), bankIndex(bank), showHelp(std::move(helpCallback)),
               getThemeAccent(std::move(themeAccentProvider))
         {
-            for (int slot = 0; slot < templatefx::sequencer::targetSlotCount;
+            for (int slot = 0; slot < transform::sequencer::targetSlotCount;
                  ++slot)
             {
                 choices[static_cast<size_t>(slot)]
                     = processor.parameters.getParameter(
-                        templatefx::sequencer::targetParameterId(slot, bankIndex));
+                        transform::sequencer::targetParameterId(slot, bankIndex));
                 enabled[static_cast<size_t>(slot)]
                     = processor.parameters.getParameter(
-                        templatefx::sequencer::targetEnabledParameterId(slot, bankIndex));
+                        transform::sequencer::targetEnabledParameterId(slot, bankIndex));
                 depths[static_cast<size_t>(slot)]
                     = processor.parameters.getParameter(
-                        templatefx::sequencer::targetDepthParameterId(slot, bankIndex));
+                        transform::sequencer::targetDepthParameterId(slot, bankIndex));
                 phases[static_cast<size_t>(slot)]
                     = processor.parameters.getParameter(
-                        templatefx::sequencer::targetPhaseParameterId(slot, bankIndex));
+                        transform::sequencer::targetPhaseParameterId(slot, bankIndex));
             }
             setName("Targets");
             setTooltip("Drop a parameter label here. Left dial: Depth; right dial: Phase.");
@@ -1180,8 +1217,8 @@ public:
             for (int row = 0; row < visibleRowCount() && row + firstVisibleRow < static_cast<int>(slots.size()); ++row)
             {
                 const int slot = slots[static_cast<std::size_t>(row + firstVisibleRow)];
-                visit(*this, templatefx::sequencer::targetDepthParameterId(slot, bankIndex), dialBounds(row, false), true);
-                visit(*this, templatefx::sequencer::targetPhaseParameterId(slot, bankIndex), dialBounds(row, true), true);
+                visit(*this, transform::sequencer::targetDepthParameterId(slot, bankIndex), dialBounds(row, false), true);
+                visit(*this, transform::sequencer::targetPhaseParameterId(slot, bankIndex), dialBounds(row, true), true);
             }
         }
 
@@ -1189,7 +1226,7 @@ public:
         {
             const auto description = details.description.toString();
             return description.startsWith(sequencerTargetDragPrefix)
-                && templatefx::sequencer::targetChoiceForParameter(
+                && transform::sequencer::targetChoiceForParameter(
                     description.fromFirstOccurrenceOf(
                         sequencerTargetDragPrefix, false, false)) > 0;
         }
@@ -1222,7 +1259,7 @@ public:
             dragOver = false;
             repaint();
             if (targetDialog != nullptr) return;
-            const int requested = templatefx::sequencer::targetChoiceForParameter(
+            const int requested = transform::sequencer::targetChoiceForParameter(
                 details.description.toString().fromFirstOccurrenceOf(
                     sequencerTargetDragPrefix, false, false));
             using dca::targetOwnership::DropKind;
@@ -1339,7 +1376,7 @@ public:
                                  : templateTheme::ink(*this, knobLabelColour).darker(0.35f)));
                 graphics.setFont(juce::FontOptions(10.5f,
                     isEnabled ? juce::Font::bold : juce::Font::plain));
-                graphics.drawFittedText(templatefx::sequencer::targetName(
+                graphics.drawFittedText(transform::sequencer::targetName(
                         choiceForSlot(slot)), 58, y + 1, getWidth() - 81,
                     rowHeight - 4, juce::Justification::centredLeft, 1);
                 graphics.setColour(dimInk(templateTheme::ink(*this, knobLabelColour)));
@@ -1489,8 +1526,8 @@ public:
             }
             const auto saved = init ? std::optional<float>{}
                 : processor.getSavedParameterValue(phaseDial
-                    ? templatefx::sequencer::targetPhaseParameterId(slot, bankIndex)
-                    : templatefx::sequencer::targetDepthParameterId(slot, bankIndex));
+                    ? transform::sequencer::targetPhaseParameterId(slot, bankIndex)
+                    : transform::sequencer::targetDepthParameterId(slot, bankIndex));
             const float value = saved.value_or(parameter->convertFrom0to1(parameter->getDefaultValue()));
             setParameterActualValue(parameter, value);
             setDialTooltip(parameter->convertFrom0to1(
@@ -1599,7 +1636,7 @@ public:
             const auto from = "SEQ " + juce::String(source.bank + 1);
             const auto to = "SEQ " + juce::String(bankIndex + 1);
             openTargetDialog("Move sequencer target?",
-                templatefx::sequencer::targetName(choice) + " is already assigned to " + from
+                transform::sequencer::targetName(choice) + " is already assigned to " + from
                     + ".\n\nWould you like to move it to " + to + "?", choice, source);
         }
 
@@ -1717,7 +1754,7 @@ public:
         std::vector<int> assignedSlots() const
         {
             std::vector<int> result;
-            for (int slot = 0; slot < templatefx::sequencer::targetSlotCount;
+            for (int slot = 0; slot < transform::sequencer::targetSlotCount;
                  ++slot)
                 if (choiceForSlot(slot) > 0)
                     result.push_back(slot);
@@ -1750,16 +1787,16 @@ public:
             return { getWidth() - 22, getHeight() - 14, 20, 13 };
         }
 
-        DynamisAudioProcessor& processor;
+        TransformAudioProcessor& processor;
         const int bankIndex;
         std::function<void(const juce::String&)> showHelp;
         std::function<juce::Colour()> getThemeAccent;
         std::array<juce::RangedAudioParameter*,
-                   templatefx::sequencer::targetSlotCount> choices {};
+                   transform::sequencer::targetSlotCount> choices {};
         std::array<juce::RangedAudioParameter*,
-                   templatefx::sequencer::targetSlotCount> enabled {};
+                   transform::sequencer::targetSlotCount> enabled {};
         std::array<juce::RangedAudioParameter*,
-                   templatefx::sequencer::targetSlotCount> depths {}, phases {};
+                   transform::sequencer::targetSlotCount> depths {}, phases {};
         bool draggingPhase = false;
         juce::RangedAudioParameter* draggedDialParameter = nullptr;
         float dragStartDialValue = 1.0f;
@@ -1772,7 +1809,7 @@ public:
         static constexpr int rowHeight = 20;
     };
 
-    SequencerPanel(DynamisAudioProcessor& audioProcessor,
+    SequencerPanel(TransformAudioProcessor& audioProcessor,
                    LookAndFeel& sharedLookAndFeel,
                    std::function<void(juce::Graphics&, juce::Rectangle<float>)> surroundPainter,
                    std::function<void(const juce::String&)> helpCallback,
@@ -1809,7 +1846,7 @@ public:
             power.getProperties().set("statusLedOnly", true);
             power.getProperties().set("sequencerBankPower", true);
             power.getProperties().set("activeColour", powerLedColour.toString());
-            power.getProperties().set("midiLearnId", templatefx::sequencer::bankId("sequencerEnabled", choice));
+            power.getProperties().set("midiLearnId", transform::sequencer::bankId("sequencerEnabled", choice));
             addAndMakeVisible(power);
         }
         const std::array<juce::Component*, 36> components
@@ -1828,11 +1865,11 @@ public:
         for (auto* component : components)
             addAndMakeVisible(component);
 
-        waveformBox.getProperties().set("midiLearnId", templatefx::sequencer::bankId("sequencerWaveform", bankIndex));
-        userSequenceBox.getProperties().set("midiLearnId", templatefx::sequencer::bankId("sequencerUserSequence", bankIndex));
-        directionBox.getProperties().set("midiLearnId", templatefx::sequencer::bankId("sequencerDirection", bankIndex));
-        hostSync.getProperties().set("midiLearnId", templatefx::sequencer::bankId("sequencerHostSync", bankIndex));
-        rangeLinkButton.getProperties().set("midiLearnId", templatefx::sequencer::bankId("sequencerRangeLink", bankIndex));
+        waveformBox.getProperties().set("midiLearnId", transform::sequencer::bankId("sequencerWaveform", bankIndex));
+        userSequenceBox.getProperties().set("midiLearnId", transform::sequencer::bankId("sequencerUserSequence", bankIndex));
+        directionBox.getProperties().set("midiLearnId", transform::sequencer::bankId("sequencerDirection", bankIndex));
+        hostSync.getProperties().set("midiLearnId", transform::sequencer::bankId("sequencerHostSync", bankIndex));
+        rangeLinkButton.getProperties().set("midiLearnId", transform::sequencer::bankId("sequencerRangeLink", bankIndex));
         hostSync.setButtonText("HOST SYNC");
         bipolarButton.setButtonText("UNIPOLAR +");
         animateButton.setButtonText("ANIMATE");
@@ -1882,8 +1919,8 @@ public:
             button.setClickingTogglesState(false);
             button.getProperties().set("midiLearnId", "sequencerGateMode");
         }
-        nudgeLeft.getProperties().set("midiLearnId", templatefx::sequencer::bankId("sequencerStepNudge", bankIndex));
-        nudgeRight.getProperties().set("midiLearnId", templatefx::sequencer::bankId("sequencerStepNudge", bankIndex));
+        nudgeLeft.getProperties().set("midiLearnId", transform::sequencer::bankId("sequencerStepNudge", bankIndex));
+        nudgeRight.getProperties().set("midiLearnId", transform::sequencer::bankId("sequencerStepNudge", bankIndex));
         gateNudgeLeft.getProperties().set("midiLearnId", "sequencerGateNudge");
         gateNudgeRight.getProperties().set("midiLearnId", "sequencerGateNudge");
         nudgeLeft.setName("Nudge pattern left");
@@ -1979,12 +2016,12 @@ public:
             label.setTooltip("Drag " + text
                              + " onto a sequencer target slot");
         };
-        configureTargetLabel(startLabel, "START", templatefx::sequencer::bankId("sequencerStart", bankIndex));
-        configureTargetLabel(endLabel, "END", templatefx::sequencer::bankId("sequencerEnd", bankIndex));
-        configureTargetLabel(attackLabel, "SQ ATT", templatefx::sequencer::bankId("sequencerAttack", bankIndex));
-        configureTargetLabel(releaseLabel, "SQ REL", templatefx::sequencer::bankId("sequencerRelease", bankIndex));
-        configureTargetLabel(peakLabel, "DEPTH", templatefx::sequencer::bankId("sequencerPeak", bankIndex));
-        configureTargetLabel(moveLabel, "OFFSET", templatefx::sequencer::bankId("sequencerMove", bankIndex));
+        configureTargetLabel(startLabel, "START", transform::sequencer::bankId("sequencerStart", bankIndex));
+        configureTargetLabel(endLabel, "END", transform::sequencer::bankId("sequencerEnd", bankIndex));
+        configureTargetLabel(attackLabel, "SQ ATT", transform::sequencer::bankId("sequencerAttack", bankIndex));
+        configureTargetLabel(releaseLabel, "SQ REL", transform::sequencer::bankId("sequencerRelease", bankIndex));
+        configureTargetLabel(peakLabel, "DEPTH", transform::sequencer::bankId("sequencerPeak", bankIndex));
+        configureTargetLabel(moveLabel, "OFFSET", transform::sequencer::bankId("sequencerMove", bankIndex));
         configureTargetLabel(shortGateLabel, "SHORT",
                              "sequencerGateShortLength");
         configureTargetLabel(longGateLabel, "LONG",
@@ -2046,16 +2083,16 @@ public:
             box->getProperties().set("compactClosedCombo", true);
         }
         directionAttachment = std::make_unique<dca::SortedChoiceAttachment>(
-            *processor.parameters.getParameter(templatefx::sequencer::bankId("sequencerDirection", bankIndex)), directionBox);
+            *processor.parameters.getParameter(transform::sequencer::bankId("sequencerDirection", bankIndex)), directionBox);
         hostSyncAttachment = std::make_unique<
             juce::AudioProcessorValueTreeState::ButtonAttachment>(
-                processor.parameters, templatefx::sequencer::bankId("sequencerHostSync", bankIndex), hostSync);
+                processor.parameters, transform::sequencer::bankId("sequencerHostSync", bankIndex), hostSync);
         for (int choice = 0; choice < 3; ++choice)
         {
             const auto index = static_cast<size_t>(choice);
             bankPowerAttachments[index] = std::make_unique<
                 juce::AudioProcessorValueTreeState::ButtonAttachment>(
-                    processor.parameters, templatefx::sequencer::bankId("sequencerEnabled", choice), bankPowerButtons[index]);
+                    processor.parameters, transform::sequencer::bankId("sequencerEnabled", choice), bankPowerButtons[index]);
         }
         bankPowerButtons[static_cast<size_t>(bankIndex)].onStateChange = [this]
         {
@@ -2063,9 +2100,9 @@ public:
         };
         updateSequencerControlEnablement();
         auto* bipolarParameter = processor.parameters.getParameter(
-            templatefx::sequencer::bankId("sequencerBipolar", bankIndex));
+            transform::sequencer::bankId("sequencerBipolar", bankIndex));
         auto* negativeParameter = processor.parameters.getParameter(
-            templatefx::sequencer::bankId("sequencerUnipolarNegative", bankIndex));
+            transform::sequencer::bankId("sequencerUnipolarNegative", bankIndex));
         jassert(bipolarParameter != nullptr && negativeParameter != nullptr);
         if (bipolarParameter != nullptr && negativeParameter != nullptr)
         {
@@ -2090,7 +2127,7 @@ public:
         }
         rangeLinkAttachment = std::make_unique<
             juce::AudioProcessorValueTreeState::ButtonAttachment>(
-                processor.parameters, templatefx::sequencer::bankId("sequencerRangeLink", bankIndex), rangeLinkButton);
+                processor.parameters, transform::sequencer::bankId("sequencerRangeLink", bankIndex), rangeLinkButton);
         if (auto* gateModeParameter = processor.parameters.getParameter(
                 "sequencerGateMode"))
         {
@@ -2151,27 +2188,27 @@ public:
         moveSlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 56, 14);
         peakSlider.setScrollWheelEnabled(true);
         moveSlider.setScrollWheelEnabled(true);
-        peakSlider.setArcOrigin(0.0);
+        peakSlider.setCentreDetent(0.0, 0.03);
         peakSlider.setDoubleClickReturnValue(true, 0.0);
-        moveSlider.setArcOrigin(0.0);
-        rateAttachment = makeSliderAttachment(templatefx::sequencer::bankId("sequencerRate", bankIndex), rateSlider);
-        startAttachment = makeSliderAttachment(templatefx::sequencer::bankId("sequencerStart", bankIndex), startSlider);
-        endAttachment = makeSliderAttachment(templatefx::sequencer::bankId("sequencerEnd", bankIndex), endSlider);
-        attackAttachment = makeSliderAttachment(templatefx::sequencer::bankId("sequencerAttack", bankIndex), attackSlider);
-        releaseAttachment = makeSliderAttachment(templatefx::sequencer::bankId("sequencerRelease", bankIndex), releaseSlider);
-        peakAttachment = makeSliderAttachment(templatefx::sequencer::bankId("sequencerPeak", bankIndex), peakSlider);
-        moveAttachment = makeSliderAttachment(templatefx::sequencer::bankId("sequencerMove", bankIndex), moveSlider);
+        moveSlider.setCentreDetent(0.0, 0.03);
+        rateAttachment = makeSliderAttachment(transform::sequencer::bankId("sequencerRate", bankIndex), rateSlider);
+        startAttachment = makeSliderAttachment(transform::sequencer::bankId("sequencerStart", bankIndex), startSlider);
+        endAttachment = makeSliderAttachment(transform::sequencer::bankId("sequencerEnd", bankIndex), endSlider);
+        attackAttachment = makeSliderAttachment(transform::sequencer::bankId("sequencerAttack", bankIndex), attackSlider);
+        releaseAttachment = makeSliderAttachment(transform::sequencer::bankId("sequencerRelease", bankIndex), releaseSlider);
+        peakAttachment = makeSliderAttachment(transform::sequencer::bankId("sequencerPeak", bankIndex), peakSlider);
+        moveAttachment = makeSliderAttachment(transform::sequencer::bankId("sequencerMove", bankIndex), moveSlider);
         shortGateAttachment = makeSliderAttachment(
             "sequencerGateShortLength", shortGateSlider);
         longGateAttachment = makeSliderAttachment(
             "sequencerGateLongLength", longGateSlider);
-        configureSavedReset(rateSlider, templatefx::sequencer::bankId("sequencerRate", bankIndex));
-        configureSavedReset(startSlider, templatefx::sequencer::bankId("sequencerStart", bankIndex));
-        configureSavedReset(endSlider, templatefx::sequencer::bankId("sequencerEnd", bankIndex));
-        configureSavedReset(attackSlider, templatefx::sequencer::bankId("sequencerAttack", bankIndex));
-        configureSavedReset(releaseSlider, templatefx::sequencer::bankId("sequencerRelease", bankIndex));
-        configureSavedReset(peakSlider, templatefx::sequencer::bankId("sequencerPeak", bankIndex));
-        configureSavedReset(moveSlider, templatefx::sequencer::bankId("sequencerMove", bankIndex));
+        configureSavedReset(rateSlider, transform::sequencer::bankId("sequencerRate", bankIndex));
+        configureSavedReset(startSlider, transform::sequencer::bankId("sequencerStart", bankIndex));
+        configureSavedReset(endSlider, transform::sequencer::bankId("sequencerEnd", bankIndex));
+        configureSavedReset(attackSlider, transform::sequencer::bankId("sequencerAttack", bankIndex));
+        configureSavedReset(releaseSlider, transform::sequencer::bankId("sequencerRelease", bankIndex));
+        configureSavedReset(peakSlider, transform::sequencer::bankId("sequencerPeak", bankIndex));
+        configureSavedReset(moveSlider, transform::sequencer::bankId("sequencerMove", bankIndex));
         configureSavedReset(shortGateSlider, "sequencerGateShortLength");
         configureSavedReset(longGateSlider, "sequencerGateLongLength");
         gateAttackAttachment = makeSliderAttachment("sequencerGateAttack", gateAttackSlider);
@@ -2197,10 +2234,10 @@ public:
             const juce::ScopedValueSetter<bool> guard(updatingLinkedRange, true);
             const int startValue = juce::roundToInt(startSlider.getValue());
             const int requestedEnd = startValue + linkedRangeLength;
-            if (requestedEnd <= templatefx::sequencer::stepCount)
+            if (requestedEnd <= transform::sequencer::stepCount)
                 endSlider.setValue(requestedEnd, juce::sendNotificationSync);
             else
-                startSlider.setValue(templatefx::sequencer::stepCount
+                startSlider.setValue(transform::sequencer::stepCount
                                          - linkedRangeLength,
                                      juce::sendNotificationSync);
         };
@@ -2285,7 +2322,7 @@ public:
         {
             const auto parameterId = label.parameterIdProvider != nullptr
                 ? label.parameterIdProvider() : juce::String();
-            const int assignedBank = processor.assignedSequencerBank(templatefx::sequencer::targetChoiceForParameter(parameterId));
+            const int assignedBank = processor.assignedSequencerBank(transform::sequencer::targetChoiceForParameter(parameterId));
             label.setTargetAppearance(assignedBank >= 0, assignedBank >= 0 ? processor.sequencerColour(assignedBank) : accent);
         };
         update(startLabel);
@@ -2445,9 +2482,9 @@ private:
     void syncPolarityFromParameters()
     {
         const auto* bipolar = processor.parameters.getRawParameterValue(
-            templatefx::sequencer::bankId("sequencerBipolar", bankIndex));
+            transform::sequencer::bankId("sequencerBipolar", bankIndex));
         const auto* negative = processor.parameters.getRawParameterValue(
-            templatefx::sequencer::bankId("sequencerUnipolarNegative", bankIndex));
+            transform::sequencer::bankId("sequencerUnipolarNegative", bankIndex));
         const bool isBipolar = bipolar != nullptr && bipolar->load() >= 0.5f;
         const bool isNegative = ! isBipolar && negative != nullptr
             && negative->load() >= 0.5f;
@@ -2578,7 +2615,7 @@ private:
     {
         const auto* master = processor.parameters.getRawParameterValue("sequencerMasterEnabled");
         const auto* bank = processor.parameters.getRawParameterValue(
-            templatefx::sequencer::bankId("sequencerEnabled", bankIndex));
+            transform::sequencer::bankId("sequencerEnabled", bankIndex));
         const bool shouldEnable = master != nullptr && master->load() >= 0.5f
             && bank != nullptr && bank->load() >= 0.5f;
         const bool gateOn = displayedGateMode >= 0 && displayedGateMode != 3;
@@ -2643,7 +2680,7 @@ private:
                                                    id, slider);
     }
 
-    void configureSavedReset(PrecisionSlider& slider, juce::String id)
+    void configureSavedReset(DetentedSlider& slider, juce::String id)
     {
         if (auto* parameter = processor.parameters.getParameter(id))
         {
@@ -2698,12 +2735,12 @@ private:
                 slider.repaint();
             }
         };
-        update(attackSlider, templatefx::sequencer::bankId("sequencerAttack", bankIndex));
-        update(releaseSlider, templatefx::sequencer::bankId("sequencerRelease", bankIndex));
-        update(peakSlider, templatefx::sequencer::bankId("sequencerPeak", bankIndex));
-        update(moveSlider, templatefx::sequencer::bankId("sequencerMove", bankIndex));
-        update(startSlider, templatefx::sequencer::bankId("sequencerStart", bankIndex));
-        update(endSlider, templatefx::sequencer::bankId("sequencerEnd", bankIndex));
+        update(attackSlider, transform::sequencer::bankId("sequencerAttack", bankIndex));
+        update(releaseSlider, transform::sequencer::bankId("sequencerRelease", bankIndex));
+        update(peakSlider, transform::sequencer::bankId("sequencerPeak", bankIndex));
+        update(moveSlider, transform::sequencer::bankId("sequencerMove", bankIndex));
+        update(startSlider, transform::sequencer::bankId("sequencerStart", bankIndex));
+        update(endSlider, transform::sequencer::bankId("sequencerEnd", bankIndex));
         update(shortGateSlider, "sequencerGateShortLength");
         update(longGateSlider, "sequencerGateLongLength");
         update(gateAttackSlider, "sequencerGateAttack");
@@ -2738,9 +2775,9 @@ private:
         if (sequenceChooserActive) return;
         sequenceChooserActive = true;
         sequenceFileChooser = std::make_unique<juce::FileChooser>(
-            "Save Dynamis User Sequence",
-            DynamisAudioProcessor::getSequencesDirectory()
-                .getChildFile("New Sequence.dynamisseq"), "*.dynamisseq");
+            "Save Transform User Sequence",
+            TransformAudioProcessor::getSequencesDirectory()
+                .getChildFile("New Sequence.transformseq"), "*.transformseq");
         const juce::Component::SafePointer<SequencerPanel> safeThis(this);
         sequenceFileChooser->launchAsync(
             juce::FileBrowserComponent::saveMode
@@ -2757,17 +2794,17 @@ private:
                     auto file = chosenFile;
                     if (file == juce::File())
                         return;
-                    if (! file.hasFileExtension(".dynamisseq"))
-                        file = file.withFileExtension(".dynamisseq");
+                    if (! file.hasFileExtension(".transformseq"))
+                        file = file.withFileExtension(".transformseq");
                     auto xml = std::make_unique<juce::XmlElement>(
-                        "DynamisSequence");
+                        "TransformSequence");
                     xml->setAttribute("gateShort",
                         safeThis->shortGateSlider.getValue());
                     xml->setAttribute("gateLong",
                         safeThis->longGateSlider.getValue());
                     xml->setAttribute("gateAttack", safeThis->gateAttackSlider.getValue());
                     xml->setAttribute("gateRelease", safeThis->gateReleaseSlider.getValue());
-                    for (int step = 0; step < templatefx::sequencer::stepCount;
+                    for (int step = 0; step < transform::sequencer::stepCount;
                          ++step)
                     {
                         auto* element = xml->createNewChildElement("Step");
@@ -2781,9 +2818,9 @@ private:
                                 : 0.0f;
                         };
                         element->setAttribute("value", read(
-                            templatefx::sequencer::stepParameterId(step, safeThis->bankIndex)));
+                            transform::sequencer::stepParameterId(step, safeThis->bankIndex)));
                         element->setAttribute("gate", read(
-                            templatefx::sequencer::gateStepParameterId(step)));
+                            transform::sequencer::gateStepParameterId(step)));
                     }
                     if (xml->writeTo(file))
                         safeThis->refreshUserSequences();
@@ -2791,7 +2828,7 @@ private:
             });
     }
 
-    DynamisAudioProcessor& processor;
+    TransformAudioProcessor& processor;
     const int bankIndex;
     std::function<void(juce::Graphics&, juce::Rectangle<float>)> paintSurround;
     std::function<void(const juce::String&)> showHelp;
@@ -2814,16 +2851,16 @@ private:
     juce::ToggleButton nudgeRight;
     juce::ToggleButton gateNudgeLeft;
     juce::ToggleButton gateNudgeRight;
-    PrecisionSlider rateSlider;
-    PrecisionSlider startSlider;
-    PrecisionSlider endSlider;
-    PrecisionSlider attackSlider;
-    PrecisionSlider releaseSlider;
-    PrecisionSlider peakSlider;
-    PrecisionSlider moveSlider;
-    PrecisionSlider shortGateSlider;
-    PrecisionSlider longGateSlider;
-    PrecisionSlider gateAttackSlider, gateReleaseSlider;
+    DetentedSlider rateSlider;
+    DetentedSlider startSlider;
+    DetentedSlider endSlider;
+    DetentedSlider attackSlider;
+    DetentedSlider releaseSlider;
+    DetentedSlider peakSlider;
+    DetentedSlider moveSlider;
+    DetentedSlider shortGateSlider;
+    DetentedSlider longGateSlider;
+    DetentedSlider gateAttackSlider, gateReleaseSlider;
     std::array<juce::Label, 2> headingHelpAreas;
     ParameterDragLabel startLabel;
     ParameterDragLabel endLabel;
@@ -2847,7 +2884,7 @@ private:
     std::unique_ptr<juce::FileChooser> sequenceFileChooser;
     bool sequenceChooserActive = false;
     juce::Colour accent { 0xff34d6c6 };
-    int linkedRangeLength = templatefx::sequencer::stepCount - 1;
+    int linkedRangeLength = transform::sequencer::stepCount - 1;
     int displayedPolarityMode = -1;
     int displayedGateMode = -1;
     bool updatingPolarityParameters = false;
@@ -2859,7 +2896,7 @@ private:
     bool controlEnablementInitialized = false;
 };
 
-void DynamisAudioProcessorEditor::PresetDisplayLabel::paint(
+void TransformAudioProcessorEditor::PresetDisplayLabel::paint(
     juce::Graphics& g)
 {
     const auto bounds = getLocalBounds().toFloat().reduced(0.5f);
@@ -2875,14 +2912,14 @@ void DynamisAudioProcessorEditor::PresetDisplayLabel::paint(
                      getJustificationType(), 1, 0.72f);
 }
 
-void DynamisAudioProcessorEditor::PresetDisplayLabel::mouseDown(
+void TransformAudioProcessorEditor::PresetDisplayLabel::mouseDown(
     const juce::MouseEvent& event)
 {
     if (isEnabled() && event.mods.isLeftButtonDown() && onShowMenu != nullptr)
         onShowMenu();
 }
 
-void DynamisAudioProcessorEditor::PresetDisplayLabel::mouseWheelMove(
+void TransformAudioProcessorEditor::PresetDisplayLabel::mouseWheelMove(
     const juce::MouseEvent&, const juce::MouseWheelDetails& wheel)
 {
     if (! isEnabled() || onStep == nullptr
@@ -2899,7 +2936,7 @@ void DynamisAudioProcessorEditor::PresetDisplayLabel::mouseWheelMove(
     onStep(direction);
 }
 
-void DynamisAudioProcessorEditor::ParameterDragLabel::setTargetAppearance(
+void TransformAudioProcessorEditor::ParameterDragLabel::setTargetAppearance(
     bool assigned, juce::Colour accent)
 {
     if (targetAssigned == assigned && targetAccent == accent)
@@ -2911,17 +2948,73 @@ void DynamisAudioProcessorEditor::ParameterDragLabel::setTargetAppearance(
     repaint();
 }
 
-void DynamisAudioProcessorEditor::ParameterDragLabel::refreshThemeColour()
+void TransformAudioProcessorEditor::ParameterDragLabel::refreshThemeColour()
 {
     setColour(juce::Label::textColourId, targetAssigned ? targetAccent : templateTheme::ink(*this,knobLabelColour));
 }
 
-void DynamisAudioProcessorEditor::ParameterDragLabel::paint(
+void TransformAudioProcessorEditor::ParameterDragLabel::paint(
     juce::Graphics& graphics)
 {
+    if (findParentComponentOfClass<SequencerPanel>() != nullptr)
+    {
+            const auto parameterId = parameterIdProvider != nullptr
+                ? parameterIdProvider() : juce::String();
+            const bool draggable = transform::sequencer::targetChoiceForParameter(
+                parameterId) > 0;
+            if (! draggable)
+            {
+                if (! dragHandleOnly)
+                    juce::Label::paint(graphics);
+                return;
+            }
+
+            auto colour = targetAssigned ? targetAccent : templateTheme::ink(*this, knobLabelColour);
+            if (sequencerDimmed(*this))
+                colour = sequencerDisabledText(*this);
+            else if (! isEnabled())
+                colour = colour.darker(0.42f);
+
+            const auto caption = dragHandleOnly ? juce::String()
+                                                : getText().trim();
+            graphics.setColour(colour);
+            const auto labelFont = getFont();
+            graphics.setFont(labelFont);
+            if (caption.isEmpty())
+            {
+                graphics.drawFittedText("::", getLocalBounds(),
+                                        juce::Justification::centred, 1, 0.72f);
+                return;
+            }
+
+            // Keep the caption itself centred over its knob.  The drag marker belongs
+            // to this same label component, but sits one measured space outside the
+            // centred caption so it cannot pull the visible control name sideways.
+            graphics.drawFittedText(caption, getLocalBounds(),
+                                    getJustificationType(), 1, 0.72f);
+            const float captionWidth = juce::GlyphArrangement::getStringWidth(
+                labelFont, caption);
+            const float markerAdvance = juce::GlyphArrangement::getStringWidth(
+                labelFont, "::");
+            const float gap = juce::GlyphArrangement::getStringWidth(labelFont, " ");
+            const float captionLeft = static_cast<float>(getWidth()) * 0.5f
+                                    - captionWidth * 0.5f;
+            const float markerX = dragHandleRight
+                ? captionLeft + captionWidth + gap
+                : captionLeft - gap - markerAdvance;
+            // Give the glyphs a little drawing room beyond their typographic advance;
+            // otherwise JUCE can clip the outer colon at small GUI scales.
+            constexpr float markerPadding = 2.0f;
+            const int markerLeft = juce::roundToInt(markerX - markerPadding);
+            const int markerWidth = juce::jmax(
+                1, juce::roundToInt(markerAdvance + markerPadding * 2.0f));
+            graphics.drawText("::", markerLeft, 0, markerWidth, getHeight(),
+                              getJustificationType(), false);
+        return;
+    }
     const auto parameterId = parameterIdProvider != nullptr
         ? parameterIdProvider() : juce::String();
-    const bool draggable = templatefx::sequencer::targetChoiceForParameter(
+    const bool draggable = transform::sequencer::targetChoiceForParameter(
         parameterId) > 0;
     if (! draggable)
     {
@@ -2931,15 +3024,13 @@ void DynamisAudioProcessorEditor::ParameterDragLabel::paint(
     }
 
     auto colour = targetAssigned ? targetAccent : templateTheme::ink(*this, knobLabelColour);
-    if (sequencerDimmed(*this))
-        colour = sequencerDisabledText(*this);
-    else if (! isEnabled())
+    if (! isEnabled())
         colour = colour.darker(0.42f);
 
     const auto caption = dragHandleOnly ? juce::String()
                                         : getText().trim();
     graphics.setColour(colour);
-    const auto labelFont = getFont();
+    auto labelFont = getFont();
     graphics.setFont(labelFont);
     if (caption.isEmpty())
     {
@@ -2948,13 +3039,27 @@ void DynamisAudioProcessorEditor::ParameterDragLabel::paint(
         return;
     }
 
+    // GRAIN uses measured bounds for the complete glyph group. Never squeeze
+    // the native font to fit a narrow rotary column.
+    if (static_cast<bool>(getProperties().getWithDefault("unscaledGrainHeading", false)))
+    {
+        graphics.drawText(dragHandleRight ? caption + " ::" : ":: " + caption,
+                          getLocalBounds(), getJustificationType(), false);
+        return;
+    }
+
     // Keep the caption itself centred over its knob.  The drag marker belongs
     // to this same label component, but sits one measured space outside the
     // centred caption so it cannot pull the visible control name sideways.
-    if (static_cast<bool>(getProperties().getWithDefault("dynamicsReadout", false)))
-        graphics.drawText(caption, getLocalBounds(), getJustificationType(), false);
-    else
-        graphics.drawFittedText(caption, getLocalBounds(), getJustificationType(), 1, 0.72f);
+    // Fit the caption AND its marker as one measured unit. Reserve symmetric
+    // room so the caption remains centred on the knob even in narrow labels.
+    const float fullWidth = juce::GlyphArrangement::getStringWidth(labelFont, caption)
+        + 2.0f * juce::GlyphArrangement::getStringWidth(labelFont, ":: ") + 6.0f;
+    const float fit = juce::jmin(1.0f, static_cast<float>(getWidth()) / fullWidth);
+    if (fit < 1.0f)
+        labelFont = labelFont.withHorizontalScale(labelFont.getHorizontalScale() * fit);
+    graphics.setFont(labelFont);
+    graphics.drawText(caption, getLocalBounds(), getJustificationType(), false);
     const float captionWidth = juce::GlyphArrangement::getStringWidth(
         labelFont, caption);
     const float markerAdvance = juce::GlyphArrangement::getStringWidth(
@@ -2968,21 +3073,22 @@ void DynamisAudioProcessorEditor::ParameterDragLabel::paint(
     // Give the glyphs a little drawing room beyond their typographic advance;
     // otherwise JUCE can clip the outer colon at small GUI scales.
     constexpr float markerPadding = 2.0f;
-    const int markerLeft = juce::roundToInt(markerX - markerPadding);
-    const int markerWidth = juce::jmax(
-        1, juce::roundToInt(markerAdvance + markerPadding * 2.0f));
+    const int markerLeft = juce::jlimit(0, juce::jmax(0, getWidth() - 1),
+        juce::roundToInt(markerX - markerPadding));
+    const int markerWidth = juce::jlimit(1, juce::jmax(1, getWidth() - markerLeft),
+        juce::roundToInt(markerAdvance + markerPadding * 2.0f));
     graphics.drawText("::", markerLeft, 0, markerWidth, getHeight(),
                       getJustificationType(), false);
 }
 
-void DynamisAudioProcessorEditor::ParameterDragLabel::mouseDrag(
+void TransformAudioProcessorEditor::ParameterDragLabel::mouseDrag(
     const juce::MouseEvent& event)
 {
     if (event.getDistanceFromDragStart() < 4)
         return;
     const auto parameterId = parameterIdProvider != nullptr
         ? parameterIdProvider() : juce::String();
-    if (templatefx::sequencer::targetChoiceForParameter(parameterId) <= 0)
+    if (transform::sequencer::targetChoiceForParameter(parameterId) <= 0)
         return;
     if (auto* container = juce::DragAndDropContainer::findParentDragContainerFor(this))
         if (! container->isDragAndDropActive())
@@ -2991,9 +3097,9 @@ void DynamisAudioProcessorEditor::ParameterDragLabel::mouseDrag(
                 this);
 }
 
-DynamisAudioProcessorEditor::LookAndFeel::LookAndFeel(
+TransformAudioProcessorEditor::LookAndFeel::LookAndFeel(
     bool compactPopupFont, bool zoomPopup)
-    : popupBorderColour(juce::Colour(0xff826caa)),
+    : popupBorderColour(themeColour),
       useCompactPopupFont(compactPopupFont), useZoomPopup(zoomPopup)
 {
     setColour(juce::Slider::textBoxTextColourId, knobValueColour);
@@ -3007,7 +3113,7 @@ DynamisAudioProcessorEditor::LookAndFeel::LookAndFeel(
               knobValueColour);
 }
 
-void DynamisAudioProcessorEditor::LookAndFeel::setThemePalette(const templateTheme::Palette& palette)
+void TransformAudioProcessorEditor::LookAndFeel::setThemePalette(const templateTheme::Palette& palette)
 {
     componentPalette = &palette;
     setColour(juce::Slider::textBoxTextColourId, templateTheme::colour(palette,templateTheme::value));
@@ -3017,7 +3123,7 @@ void DynamisAudioProcessorEditor::LookAndFeel::setThemePalette(const templateThe
     setColour(juce::PopupMenu::highlightedTextColourId, templateTheme::colour(palette,templateTheme::value));
 }
 
-juce::Font DynamisAudioProcessorEditor::LookAndFeel::getPopupMenuFont()
+juce::Font TransformAudioProcessorEditor::LookAndFeel::getPopupMenuFont()
 {
     auto font = juce::LookAndFeel_V4::getPopupMenuFont();
     if (useCompactPopupFont)
@@ -3025,7 +3131,7 @@ juce::Font DynamisAudioProcessorEditor::LookAndFeel::getPopupMenuFont()
     return font;
 }
 
-juce::Font DynamisAudioProcessorEditor::LookAndFeel::getComboBoxFont(
+juce::Font TransformAudioProcessorEditor::LookAndFeel::getComboBoxFont(
     juce::ComboBox& box)
 {
     auto font = juce::LookAndFeel_V4::getComboBoxFont(box);
@@ -3035,7 +3141,7 @@ juce::Font DynamisAudioProcessorEditor::LookAndFeel::getComboBoxFont(
     return font;
 }
 
-void DynamisAudioProcessorEditor::LookAndFeel::drawComboBoxTextWhenNothingSelected(
+void TransformAudioProcessorEditor::LookAndFeel::drawComboBoxTextWhenNothingSelected(
     juce::Graphics& g, juce::ComboBox& box, juce::Label& label)
 {
     // JUCE paints the empty caption in ComboBox coordinates, whereas a
@@ -3063,17 +3169,8 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawComboBoxTextWhenNothingSelect
     juce::LookAndFeel_V4::drawComboBoxTextWhenNothingSelected(g, box, label);
 }
 
-void DynamisAudioProcessorEditor::LookAndFeel::drawLabel(juce::Graphics& g, juce::Label& label)
+void TransformAudioProcessorEditor::LookAndFeel::drawLabel(juce::Graphics& g, juce::Label& label)
 {
-    if (static_cast<bool>(label.getProperties().getWithDefault("dynamicsReadout", false)) && !label.isBeingEdited())
-    {
-        g.fillAll(label.findColour(juce::Label::backgroundColourId));
-        g.setColour(sequencerDimmed(label) ? sequencerDisabledText(label) : label.findColour(juce::Label::textColourId));
-        g.setFont(label.getFont());
-        g.drawText(label.getText(), label.getBorderSize().subtractedFrom(label.getLocalBounds()),
-                   label.getJustificationType(), false);
-        return;
-    }
     if (! sequencerDimmed(label) || label.isBeingEdited())
     {
         juce::LookAndFeel_V4::drawLabel(g, label);
@@ -3082,17 +3179,14 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawLabel(juce::Graphics& g, juce
     g.fillAll(label.findColour(juce::Label::backgroundColourId));
     g.setColour(sequencerDisabledText(label));
     g.setFont(label.getFont());
-    const auto textBounds = label.getBorderSize().subtractedFrom(label.getLocalBounds());
-    if (label.getMinimumHorizontalScale() >= 1.0f)
-        g.drawText(label.getText(), textBounds, label.getJustificationType(), false);
-    else
-        g.drawFittedText(label.getText(), textBounds, label.getJustificationType(), 1, label.getMinimumHorizontalScale());
+    g.drawFittedText(label.getText(), label.getBorderSize().subtractedFrom(label.getLocalBounds()),
+                     label.getJustificationType(), 1, label.getMinimumHorizontalScale());
 }
 
 // The compact controls need a much smaller right-hand arrow reservation
 // than the native 30 px. Use the same geometry for painting and text layout.
 namespace { constexpr int compactComboArrowSpace = 18; }
-void DynamisAudioProcessorEditor::LookAndFeel::drawComboBox(
+void TransformAudioProcessorEditor::LookAndFeel::drawComboBox(
     juce::Graphics& g, int width, int height, bool down, int bx, int by,
     int bw, int bh, juce::ComboBox& box)
 {
@@ -3117,7 +3211,7 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawComboBox(
     g.strokePath(chevron,juce::PathStrokeType(2.0f));
 }
 
-void DynamisAudioProcessorEditor::LookAndFeel::positionComboBoxText(juce::ComboBox& box, juce::Label& label)
+void TransformAudioProcessorEditor::LookAndFeel::positionComboBoxText(juce::ComboBox& box, juce::Label& label)
 {
     if (!static_cast<bool>(box.getProperties().getWithDefault("compactClosedCombo", false)))
     {
@@ -3129,36 +3223,14 @@ void DynamisAudioProcessorEditor::LookAndFeel::positionComboBoxText(juce::ComboB
     label.setFont(getComboBoxFont(box));
 }
 
-juce::Label* DynamisAudioProcessorEditor::LookAndFeel::createSliderTextBox(juce::Slider& slider)
+juce::Label* TransformAudioProcessorEditor::LookAndFeel::createSliderTextBox(juce::Slider& slider)
 {
     auto* label = juce::LookAndFeel_V4::createSliderTextBox(slider);
-    label->setFont(juce::Font(juce::FontOptions(12.5f)));
-    if (static_cast<bool>(slider.getProperties().getWithDefault("dynamicsReadout", false)))
-    {
-        label->getProperties().set("dynamicsReadout", true);
-        label->setMinimumHorizontalScale(1.0f);
-        label->setBorderSize(juce::BorderSize<int>(0, 2, 0, 2));
-    }
+    label->setFont(juce::Font(juce::FontOptions(static_cast<bool>(slider.getProperties().getWithDefault("compactHarmonyReadout", false)) ? 11.5f : 12.5f)));
     return label;
 }
 
-juce::Slider::SliderLayout DynamisAudioProcessorEditor::LookAndFeel::getSliderLayout(juce::Slider& slider)
-{
-    auto layout = juce::LookAndFeel_V4::getSliderLayout(slider);
-    // A wide readout may extend into the empty third MBC lower-row slot.
-    // Keep the actual rotary centred on its grid column, including MIDI hit geometry.
-    if (slider.getProperties().contains("mbRotaryCentreX"))
-    {
-        const int centre = static_cast<int>(slider.getProperties()["mbRotaryCentreX"]);
-        const int halfWidth = juce::jmax(0, juce::jmin(centre - layout.sliderBounds.getX(),
-                                                    layout.sliderBounds.getRight() - centre));
-        layout.sliderBounds.setX(centre - halfWidth);
-        layout.sliderBounds.setWidth(2 * halfWidth);
-    }
-    return layout;
-}
-
-void DynamisAudioProcessorEditor::LookAndFeel::drawRotarySlider(
+void TransformAudioProcessorEditor::LookAndFeel::drawRotarySlider(
     juce::Graphics& g, int x, int y, int width, int height,
     float position, float startAngle, float endAngle, juce::Slider& slider)
 {
@@ -3190,12 +3262,12 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawRotarySlider(
 
     float fillStartAngle = startAngle;
     float fillEndAngle = angle;
-    if (static_cast<bool>(slider.getProperties().getWithDefault("hasArcOrigin", false)))
+    if (static_cast<bool>(slider.getProperties().getWithDefault("hasCentreDetent", false)))
     {
-        const double arcOrigin = static_cast<double>(slider.getProperties()
-            .getWithDefault("arcOriginValue", 0.0));
+        const double centreDetent = static_cast<double>(slider.getProperties()
+            .getWithDefault("centreDetentValue", 0.0));
         const auto normalisedCentre = static_cast<float>(slider.getNormalisableRange()
-            .convertTo0to1(arcOrigin));
+            .convertTo0to1(centreDetent));
         const float centreAngle = startAngle + normalisedCentre * (endAngle - startAngle);
         fillStartAngle = juce::jmin(angle, centreAngle);
         fillEndAngle = juce::jmax(angle, centreAngle);
@@ -3233,7 +3305,7 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawRotarySlider(
                2.0f);
 }
 
-void DynamisAudioProcessorEditor::LookAndFeel::drawLinearSlider(
+void TransformAudioProcessorEditor::LookAndFeel::drawLinearSlider(
     juce::Graphics& graphics, int x, int y, int width, int height,
     float sliderPosition, float minSliderPosition, float maxSliderPosition,
     juce::Slider::SliderStyle style, juce::Slider& slider)
@@ -3260,9 +3332,7 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawLinearSlider(
 
     const bool enabled = slider.isEnabled();
     const auto accent = enabled
-        ? (static_cast<bool>(slider.getProperties().getWithDefault("themeHsl",false))
-            ? slider.findColour(juce::Slider::rotarySliderFillColourId)
-            : templateTheme::ink(*this, slider.findColour(juce::Slider::rotarySliderFillColourId)))
+        ? (static_cast<bool>(slider.getProperties().getWithDefault("themeHsl", false)) ? slider.findColour(juce::Slider::rotarySliderFillColourId) : templateTheme::ink(*this, slider.findColour(juce::Slider::rotarySliderFillColourId)))
         : templateTheme::ink(*this, juce::Colour(0xff555b63));
     if (style == juce::Slider::LinearHorizontal)
     {
@@ -3304,7 +3374,7 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawLinearSlider(
                                   12.0f, 4.0f, 1.0f);
 }
 
-void DynamisAudioProcessorEditor::LookAndFeel::drawToggleButton(
+void TransformAudioProcessorEditor::LookAndFeel::drawToggleButton(
     juce::Graphics& g, juce::ToggleButton& button,
     bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown)
 {
@@ -3350,8 +3420,7 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawToggleButton(
     if (static_cast<bool>(button.getProperties().getWithDefault("compactRadioToggle", false)))
     {
         dca::compactRadio::draw(g, button, shouldDrawButtonAsHighlighted,
-                                shouldDrawButtonAsDown, [this](juce::Colour c) { return templateTheme::ink(*this,c); },
-                                dimmed && static_cast<bool>(button.getProperties().getWithDefault("dimChoiceRadio", false)));
+                                shouldDrawButtonAsDown, [this](juce::Colour c) { return templateTheme::ink(*this,c); });
         return;
     }
     auto activeColour = ledOnly ? templateTheme::ink(*this, juce::Colour(0xffff9363)) : templateTheme::ink(*this, controlAccentColour);
@@ -3364,6 +3433,38 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawToggleButton(
         activeColour = activeColour.brighter(0.10f);
     if (shouldDrawButtonAsDown)
         activeColour = activeColour.darker(0.15f);
+
+    // Module selection has its own gold style; the embedded power LED is
+    // a separate child button and does not affect the selected tab.
+    if (static_cast<bool>(button.getProperties().getWithDefault("moduleTabStyle", false)))
+    {
+        const auto buttonBounds = bounds.reduced(0.5f);
+        auto fill = active ? templateTheme::ink(*this, juce::Colour(0xff47432c)) : templateTheme::ink(*this, juce::Colour(0xff242a30));
+        auto border = active ? templateTheme::ink(*this, knobIndicatorColour) : templateTheme::ink(*this, juce::Colour(0xff59616a));
+        if (shouldDrawButtonAsHighlighted)
+        {
+            fill = fill.brighter(0.12f);
+            border = border.brighter(0.15f);
+        }
+        if (shouldDrawButtonAsDown)
+            fill = fill.darker(0.15f);
+        g.setColour(enabled ? fill : fill.interpolatedWith(templateTheme::ink(*this, juce::Colour(0xff242a30)), 0.8f));
+        g.fillRoundedRectangle(buttonBounds, 3.0f);
+        g.setColour(enabled ? border : templateTheme::ink(*this, juce::Colour(0xff59616a)).withAlpha(0.55f));
+        g.drawRoundedRectangle(buttonBounds, 3.0f, 1.0f);
+        g.setColour(enabled ? (active ? templateTheme::ink(*this, knobIndicatorColour).brighter(0.12f)
+                           : templateTheme::ink(*this, knobValueColour)) : templateTheme::ink(*this, knobValueColour).withAlpha(0.55f));
+        g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::bold)));
+        auto textBounds = button.getLocalBounds().reduced(4, 2);
+        if (!static_cast<bool>(button.getProperties().getWithDefault("customTuneNote", false)))
+        {
+            textBounds = button.getLocalBounds().withTrimmedLeft(17).withTrimmedRight(1).reduced(0, 2);
+            g.drawText(button.getButtonText(), textBounds, juce::Justification::centred, false);
+        }
+        else
+            g.drawFittedText(button.getButtonText(), textBounds, juce::Justification::centred, 1);
+        return;
+    }
 
     if (snowflakeIcon || listIcon || themeGearIcon || presetArrowDirection != 0
         || saveIcon || saveAsIcon || folderIcon || rangeLinkIcon
@@ -3406,7 +3507,7 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawToggleButton(
         }
         else if (midiIcon)
         {
-            templatefx::artwork::drawMidiLearnIcon(g, bounds, iconColour);
+            transform::artwork::drawMidiLearnIcon(g, bounds, iconColour);
         }
         else if (randomIcon)
         {
@@ -3415,25 +3516,10 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawToggleButton(
             g.drawText("!!!", button.getLocalBounds(),
                        juce::Justification::centred, false);
         }
-        else if (static_cast<bool>(button.getProperties().getWithDefault("deltaIcon", false)))
-        {
-            juce::GlyphArrangement glyphs;
-            glyphs.addLineOfText(juce::Font(juce::FontOptions(17.0f, juce::Font::bold)),
-                                 button.getButtonText(), 0.0f, 0.0f);
-            juce::Path symbol;
-            glyphs.createPath(symbol);
-            const auto ink = symbol.getBounds().getCentre();
-            const auto centre = bounds.getCentre();
-            symbol.applyTransform(juce::AffineTransform::translation(centre.x - ink.x, centre.y - ink.y));
-            g.fillPath(symbol);
-        }
         else if (standardTextButton)
         {
             g.setFont(juce::Font(juce::FontOptions(9.0f, juce::Font::bold)));
-            if (static_cast<bool>(button.getProperties().getWithDefault("fxSelector", false)))
-                g.drawText(button.getButtonText(), button.getLocalBounds().withTrimmedLeft(18).reduced(2, 2),
-                           juce::Justification::centred, false);
-            else g.drawFittedText(button.getButtonText(),
+            g.drawFittedText(button.getButtonText(),
                              (static_cast<bool>(button.getProperties().getWithDefault("hasSequencerPower", false))
                                  ? button.getLocalBounds().withTrimmedLeft(16)
                                  : button.getLocalBounds()).reduced(5, 2),
@@ -3566,17 +3652,20 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawToggleButton(
     }
 
     const bool centredLed = ledOnly || statusLedOnly;
+    const bool modulePowerLed = static_cast<bool>(button.getProperties().getWithDefault("modulePowerLed", false));
+    const bool harmonyRadio = static_cast<bool>(button.getProperties().getWithDefault("harmonyRadioStyle", false));
     const float configuredLedDiameter = static_cast<float>(
         button.getProperties().getWithDefault("ledDiameter", -1.0f));
     const float diameter = configuredLedDiameter > 0.0f
                          ? configuredLedDiameter
+                         : modulePowerLed ? dca::compactRadio::modulePowerDiameter
                          : statusLedOnly
-                           ? dca::compactRadio::smallSequencerDiameter
+                           ? (button.getProperties().contains("sequencerBankPower") || button.getProperties().getWithDefault("midiLearnId", juce::var()).toString() == "sequencerMasterEnabled" ? dca::compactRadio::smallSequencerDiameter : juce::jmin(bounds.getWidth(), bounds.getHeight()) - 6.0f)
                            : ledOnly
                              ? juce::jmin(bounds.getWidth(), bounds.getHeight()) - 6.0f
                              : dca::compactRadio::labelLedDiameter(button);
     const juce::Font toggleFont(sequencerLabelStyle
-        ? juce::FontOptions(10.5f, juce::Font::bold)
+        ? juce::FontOptions(harmonyRadio ? 9.0f : 10.5f, juce::Font::bold)
         : juce::FontOptions(11.0f));
     const float textWidth = statusLedOnly ? 0.0f
         : juce::GlyphArrangement::getStringWidth(toggleFont, button.getButtonText());
@@ -3591,43 +3680,13 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawToggleButton(
                                  : contentX + diameter * 0.5f,
                              bounds.getCentreY());
     const auto ledBounds = juce::Rectangle<float>(diameter, diameter).withCentre(centre);
-    const bool letteredAutoButton = static_cast<bool>(button.getProperties().getWithDefault("letteredAutoButton", false));
     const bool dimLabelLed = ! centredLed && sequencerLabelStyle && sequencerDimmed(button);
     if (dimLabelLed)
         g.beginTransparencyLayer(sequencerDisabledOpacity);
-    if (letteredAutoButton)
-    {
-        // Match the existing yellow-active rectangular buttons, retaining the
-        // original 12 px circular outline and the old unlit status colours.
-        // No LED glow: the selected state is conveyed by fill, outline and A.
-        const auto onFill = templateTheme::ink(*this, juce::Colour(0xff47432c));
-        const auto onBorder = templateTheme::ink(*this, knobIndicatorColour);
-        // Retain the chosen A state when its FX sleeps, but never show
-        // amber on disabled controls. Distinguish selected/unselected in grey.
-        g.setColour(active && enabled ? onFill
-            : templateTheme::ink(*this, juce::Colour(enabled || active ? 0xff343940 : 0xff282c31)));
-        g.fillEllipse(ledBounds);
-        g.setColour(active && enabled ? onBorder
-            : templateTheme::ink(*this, juce::Colour(enabled || active ? 0xff596069 : 0xff41474e)));
-        g.drawEllipse(ledBounds, 1.0f);
-        g.setColour(active && enabled ? onBorder.brighter(0.12f)
-            : enabled ? templateTheme::ink(*this, knobValueColour)
-            : sequencerDisabledText(button));
-        // Centre the visible glyph outline rather than its font line box.
-        const juce::Font letterFont(juce::FontOptions(8.0f, juce::Font::bold));
-        juce::GlyphArrangement glyphs;
-        glyphs.addLineOfText(letterFont, button.getButtonText(), 0.0f, 0.0f);
-        juce::Path letter;
-        glyphs.createPath(letter);
-        const auto inkCentre = letter.getBounds().getCentre();
-        letter.applyTransform(juce::AffineTransform::translation(centre.x - inkCentre.x, centre.y - inkCentre.y));
-        g.fillPath(letter);
-        return;
-    }
     if (active && enabled)
     {
         g.setColour(activeColour.withAlpha(0.20f));
-        g.fillEllipse(ledBounds.expanded(3.0f));
+        g.fillEllipse(ledBounds.expanded(modulePowerLed ? 2.0f : 3.0f));
     }
 
     if (statusLedOnly)
@@ -3676,11 +3735,12 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawToggleButton(
         return;
     }
 
-    g.setColour(active ? activeColour : templateTheme::ink(*this, juce::Colour(0xff343940)));
+    g.setColour(harmonyRadio ? templateTheme::ink(*this, juce::Colour(0xff24282e)) : (active ? activeColour : templateTheme::ink(*this, juce::Colour(0xff343940))));
     g.fillEllipse(ledBounds);
     g.setColour(active ? activeColour.brighter(0.30f) : templateTheme::ink(*this, juce::Colour(0xff596069)));
     g.drawEllipse(ledBounds, 1.0f);
 
+    if (harmonyRadio && active) { g.setColour(activeColour); g.fillEllipse(ledBounds.reduced(2.5f)); }
     if (dimLabelLed)
         g.endTransparencyLayer();
     g.setColour(dimLabelLed ? sequencerDisabledText(button)
@@ -3695,7 +3755,7 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawToggleButton(
                      juce::Justification::centredLeft, 1);
 }
 
-void DynamisAudioProcessorEditor::LookAndFeel::getIdealPopupMenuSectionHeaderSizeWithOptions(
+void TransformAudioProcessorEditor::LookAndFeel::getIdealPopupMenuSectionHeaderSizeWithOptions(
     const juce::String& text, int standardMenuItemHeight,
     int& idealWidth, int& idealHeight, const juce::PopupMenu::Options& options)
 {
@@ -3714,7 +3774,7 @@ void DynamisAudioProcessorEditor::LookAndFeel::getIdealPopupMenuSectionHeaderSiz
         idealHeight = rowHeight;
 }
 
-void DynamisAudioProcessorEditor::LookAndFeel::drawPopupMenuItem(
+void TransformAudioProcessorEditor::LookAndFeel::drawPopupMenuItem(
     juce::Graphics& g, const juce::Rectangle<int>& area,
     bool isSeparator, bool isActive, bool isHighlighted, bool isTicked,
     bool hasSubMenu, const juce::String& text,
@@ -3727,7 +3787,7 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawPopupMenuItem(
         hasSubMenu, text, shortcutKeyText, icon, textColour);
 }
 
-void DynamisAudioProcessorEditor::LookAndFeel::drawPopupMenuSectionHeader(
+void TransformAudioProcessorEditor::LookAndFeel::drawPopupMenuSectionHeader(
     juce::Graphics& g, const juce::Rectangle<int>& area, const juce::String& sectionName)
 {
     if (!useZoomPopup)
@@ -3746,16 +3806,17 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawPopupMenuSectionHeader(
                      juce::Justification::centredLeft, 1, 1.0f);
 }
 
-void DynamisAudioProcessorEditor::LookAndFeel::drawPopupMenuBackground(
+void TransformAudioProcessorEditor::LookAndFeel::drawPopupMenuBackground(
     juce::Graphics& g, int width, int height)
 {
     g.fillAll(templateTheme::ink(*this, juce::Colour(0xff14181d)));
-    g.setColour(getPopupBorderColour());
+    g.setColour(useZoomPopup ? templateTheme::colour(getThemePalette(), templateTheme::effectAccent)
+        : templateTheme::resolve(getThemePalette(), templateTheme::effectAccent, getPopupBorderColour()));
     g.drawRect(0, 0, width, height, 2);
 }
 
 juce::PopupMenu::Options
-DynamisAudioProcessorEditor::LookAndFeel::getOptionsForComboBoxPopupMenu(
+TransformAudioProcessorEditor::LookAndFeel::getOptionsForComboBoxPopupMenu(
     juce::ComboBox& box, juce::Label& label)
 {
     return juce::PopupMenu::Options()
@@ -3768,10 +3829,11 @@ DynamisAudioProcessorEditor::LookAndFeel::getOptionsForComboBoxPopupMenu(
         .withStandardItemHeight(label.getHeight());
 }
 
-class DynamisAudioProcessorEditor::MidiLearnOverlay final : public juce::Component
+// Overlay is editor-owned and never intercepts input outside outlined targets.
+class TransformAudioProcessorEditor::MidiLearnOverlay final : public juce::Component
 {
 public:
-    explicit MidiLearnOverlay(DynamisAudioProcessorEditor& e) : editor(e)
+    explicit MidiLearnOverlay(TransformAudioProcessorEditor& e) : editor(e)
     {
         setMouseCursor(juce::MouseCursor::NormalCursor);
     }
@@ -3785,9 +3847,9 @@ public:
             auto b = getLocalArea(&component, local).toFloat();
             if (b.isEmpty()) return;
             for (auto& t : next)
-                // The master and bank power LEDs have distinct parameter IDs.
-                // Combine deliberate radio/nudge groups only as before.
-                if (t.id == id && id != "sequencerEnabled")
+                // The header SEQ LED and panel ON LED share one parameter,
+                // but must have separate hit areas and outlines.
+                if (t.id == id)
                 { t.bounds = t.bounds.getUnion(b); t.circle = false; return; }
             next.push_back({ id, b, circle, editor.processor.getMidiLearnCC(id), editor.processor.getArmedMidiLearn() == id });
         };
@@ -3814,10 +3876,6 @@ public:
                         }
                         add(*child, id, b, rotary);
                     }
-                    else if (static_cast<bool>(child->getProperties().getWithDefault("letteredAutoButton", false)))
-                        // Match the actual 12 px circular A, including symmetric
-                        // room for the MIDI outline in its 19 px hit area.
-                        add(*child, id, child->getLocalBounds().reduced(1), true);
                     else if (static_cast<bool>(child->getProperties().getWithDefault("sequencerBankPower", false)))
                         add(*child, id, juce::Rectangle<int>(8, 8).withCentre(child->getLocalBounds().getCentre()), true);
                     else add(*child, id, child->getLocalBounds(), false);
@@ -3867,12 +3925,12 @@ public:
         {
             editor.processor.armMidiLearn(id);
             const auto* parameter = editor.processor.parameters.getParameter(id);
-            if (templatefx::sequencer::baseId(id) == "sequencerStepNudge" || id == "sequencerGateNudge")
+            if (transform::sequencer::baseId(id) == "sequencerStepNudge" || id == "sequencerGateNudge")
                 editor.information.setText("MIDI LEARN | Turn an absolute MIDI CC knob for "
-                    + juce::String(id == "sequencerStepNudge" ? "STEPS" : "GATE") + " nudge.",
+                    + juce::String(transform::sequencer::baseId(id) == "sequencerStepNudge" ? "STEPS" : "GATE") + " nudge.",
                     juce::dontSendNotification);
             else
-                editor.information.setText("MIDI LEARN | Move a MIDI controller for " + (parameter != nullptr ? parameter->getName(64) : (id == "sequencerWaveform" ? juce::String("WAVEFORM") : juce::String("USER"))) + ".", juce::dontSendNotification);
+                editor.information.setText("MIDI LEARN | Move a MIDI controller for " + (parameter != nullptr ? parameter->getName(64) : (transform::sequencer::baseId(id) == "sequencerWaveform" ? juce::String("WAVEFORM") : juce::String("USER"))) + ".", juce::dontSendNotification);
         }
         refresh();
     }
@@ -3930,11 +3988,11 @@ private:
         }
         return nullptr;
     }
-    DynamisAudioProcessorEditor& editor;
+    TransformAudioProcessorEditor& editor;
     std::vector<Target> targets;
 };
 
-void DynamisAudioProcessorEditor::setMidiLearnOpen(bool open)
+void TransformAudioProcessorEditor::setMidiLearnOpen(bool open)
 {
     if (midiLearnOverlay == nullptr) return;
     midiLearnButton.setToggleState(open, juce::dontSendNotification);
@@ -3953,13 +4011,13 @@ void DynamisAudioProcessorEditor::setMidiLearnOpen(bool open)
     updateMouseCursor();
 }
 
-DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& p)
-    : AudioProcessorEditor(&p), processor(p)
+TransformAudioProcessorEditor::TransformAudioProcessorEditor(TransformAudioProcessor& p)
+    : AudioProcessorEditor(&p), processor(p),
+      backgroundImage(loadThemeBackgroundImage())
 {
-    fxView = processor.getInstanceFxView();
     processor.serviceComponentTheme(true);
     const auto storedSettings = loadInterfaceSettings();
-    const auto presetsDirectory = DynamisAudioProcessor::getPresetsDirectory();
+    const auto presetsDirectory = TransformAudioProcessor::getPresetsDirectory();
     loadFavouritePresets();
     const auto storedPresetFile = processor.getCurrentPresetFile();
     const auto storedPresetFolder = storedPresetFile.getParentDirectory();
@@ -3971,55 +4029,19 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
         selectedPresetFolder = storedPresetFolder;
     }
 
-    const auto decodeSoftwareArtwork = [](const void* data, size_t size)
-    {
-        const auto decoded = juce::ImageFileFormat::loadFrom(data, size);
-        if (!decoded.isValid()) return juce::Image();
-        juce::Image software(decoded.getFormat(), decoded.getWidth(), decoded.getHeight(), true, juce::SoftwareImageType());
-        juce::Graphics graphics(software);
-        graphics.drawImageAt(decoded, 0, 0);
-        return software;
-    };
-    const auto logo = decodeSoftwareArtwork(BinaryData::logo_png, static_cast<size_t>(BinaryData::logo_pngSize));
-    if (logo.isValid())
+    // Decode the embedded PNG once per editor; never use ImageCache or a static image.
+    const auto logoImage = juce::ImageFileFormat::loadFrom(
+        BinaryData::logo_png, static_cast<size_t>(BinaryData::logo_pngSize));
+    if (logoImage.isValid())
     {
         auto drawable = std::make_unique<juce::DrawableImage>();
-        drawable->setImage(logo);
+        drawable->setImage(logoImage);
         logoDrawable = std::move(drawable);
     }
-    // PNG canvases may include transparent padding. Measure the visible logo once.
-    if (const auto* drawableImage = dynamic_cast<const juce::DrawableImage*>(logoDrawable.get()))
-    {
-        const auto image = drawableImage->getImage();
-        if (image.isValid())
-        {
-            int left = image.getWidth(), right = 0;
-            int top = image.getHeight(), bottom = 0;
-            for (int y = 0; y < image.getHeight(); ++y)
-                for (int x = 0; x < image.getWidth(); ++x)
-                    if (image.getPixelAt(x, y).getAlpha() != 0)
-                    {
-                        left = juce::jmin(left, x); right = juce::jmax(right, x + 1);
-                        top = juce::jmin(top, y); bottom = juce::jmax(bottom, y + 1);
-                    }
-            if (right > left && bottom > top)
-                logoVisibleFraction = { static_cast<float>(left) / static_cast<float>(image.getWidth()),
-                    static_cast<float>(top) / static_cast<float>(image.getHeight()),
-                    static_cast<float>(right - left) / static_cast<float>(image.getWidth()),
-                    static_cast<float>(bottom - top) / static_cast<float>(image.getHeight()) };
-        }
-    }
-#if defined(DCA_HAS_BACKGROUND_PNG) && DCA_HAS_BACKGROUND_PNG
-    backgroundImage = decodeSoftwareArtwork(
-        BinaryData::background_png, static_cast<size_t>(BinaryData::background_pngSize));
-#elif defined(DCA_HAS_BACKGROUND_JPG) && DCA_HAS_BACKGROUND_JPG
-    backgroundImage = decodeSoftwareArtwork(
-        BinaryData::background_jpg, static_cast<size_t>(BinaryData::background_jpgSize));
-#endif
     lookAndFeel.setThemePalette(processor.componentPalette());
     zoomLookAndFeel.setThemePalette(processor.componentPalette());
-    lookAndFeel.setPopupBorderColourProvider([this] { return themeAccent(); });
-    zoomLookAndFeel.setPopupBorderColourProvider([this] { return themeAccent(); });
+    lookAndFeel.setPopupBorderColourProvider([this] { return filterAccent(1); });
+    zoomLookAndFeel.setPopupBorderColourProvider([this] { return filterAccent(1); });
     setLookAndFeel(&lookAndFeel);
     addAndMakeVisible(content);
     content.addMouseListener(this, true);
@@ -4029,6 +4051,8 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
     logoHitArea.setTooltip("Choose the interface zoom percentage");
     logoHitArea.setInterceptsMouseClicks(true, false);
     logoHitArea.setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    logoHitArea.setTriggeredOnMouseDown(false);
+    logoHitArea.onClick = [this] { showZoomMenu(); };
     content.addAndMakeVisible(logoHitArea);
 
     versionLabel.setText("v" + juce::String(JucePlugin_VersionString),
@@ -4039,434 +4063,11 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
                                                      juce::Font::bold)));
     content.addAndMakeVisible(versionLabel);
 
-    compressorDials[0] = addDial("threshold", "THRESHOLD", "Level above which compression begins.");
-    compressorDials[1] = addDial("ratio", "RATIO", "Amount of compression above the threshold.");
-    compressorDials[2] = addDial("knee", "KNEE", "Width of the smooth transition around the threshold. 0 dB is a hard knee.");
-    compressorDials[3] = addDial("compAttack", "ATTACK", "Time for gain reduction to rise towards its target.");
-    compressorDials[4] = addDial("compRelease", "RELEASE", "Time for gain reduction to return towards unity.");
-    compressorDials[5] = addDial("makeup", "MAKEUP GAIN", "Adjust compressed signal level before MIX.");
-    compAdvancedDials[0] = addDial("compScHP", "SIDECHAIN HIGHPASS", "Reduce low-frequency contribution to compression detection. 0 Hz is Off.");
-    compAdvancedDials[1] = addDial("compScLP", "SIDECHAIN LOWPASS", "Reduce high-frequency contribution to compression detection. 20 kHz is Off.");
-    compAdvancedDials[2] = addDial("compLink", "STEREO LINK", "0% independent left/right, 100% linked to the stronger channel.");
-    compAdvancedDials[0]->label.setText("SC HP", juce::dontSendNotification);
-    compAdvancedDials[1]->label.setText("SC LP", juce::dontSendNotification);
-    compAdvancedDials[2]->label.setText("LINK", juce::dontSendNotification);
-    const auto setupDetectorFrequency = [](Dial* dial, size_t i)
-    {
-        dial->slider.textFromValueFunction = [i](double value)
-        {
-            if ((i == 0 && value <= 0.0) || (i == 1 && value >= 20000.0)) return juce::String("Off");
-            return value >= 1000.0
-                ? juce::String(value / 1000.0, 3).trimCharactersAtEnd("0").trimCharactersAtEnd(".") + " kHz"
-                : juce::String(value, 0) + " Hz";
-        };
-        dial->slider.valueFromTextFunction = [i](const juce::String& text)
-        {
-            if (text.trim().equalsIgnoreCase("off")) return i == 0 ? 0.0 : 20000.0;
-            return text.getDoubleValue() * (text.containsIgnoreCase("k") ? 1000.0 : 1.0);
-        };
-        dial->slider.updateText();
-    };
-    for (size_t i = 0; i < 2; ++i) setupDetectorFrequency(compAdvancedDials[i], i);
-    compCharacterDials[0] = addDial("compDrive", "DRIVE", "Add progressively stronger soft saturation to the compressed path.");
-    compCharacterDials[1] = addDial("compPunch", "PUNCH", "Preserve rising transients by momentarily relaxing gain reduction.");
-    compCharacterDials[2] = addDial("compBlend", "BLEND", "Blend the compressor wet path with its own input, independently of global MIX.");
-    expanderDials[0] = addDial("expThreshold", "THRESHOLD", "Level below which quiet signals are attenuated.");
-    expanderDials[1] = addDial("expRatio", "RATIO", "Downward expansion ratio; 1:1 is neutral. Ignored in Gate mode.");
-    expanderDials[2] = addDial("expRange", "RANGE", "Maximum attenuation below threshold.");
-    expanderDials[3] = addDial("expAttack", "ATTACK", "Time for the expander or noise gate to open.");
-    expanderDials[4] = addDial("expHold", "HOLD", "Time the expander remains open after crossing the closing threshold.");
-    expanderDials[5] = addDial("expRelease", "RELEASE", "Time for attenuation to increase when closing.");
-    expanderDials[6] = addDial("expHysteresis", "HYSTERESIS", "Closing threshold offset below the opening threshold.");
-    expanderDials[7] = addDial("expLink", "STEREO LINK", "0% independent left/right expansion or gating; 100% uses the louder filtered key for both channels. Applies to Peak/RMS and Automatic Release.");
-    expDetectorDials[0] = addDial("expScHP", "SIDECHAIN HIGHPASS", "Reduces low-frequency contribution to the expander detector. 0 Hz is Off.");
-    expDetectorDials[1] = addDial("expScLP", "SIDECHAIN LOWPASS", "Reduces high-frequency contribution to the expander detector. 20 kHz is Off.");
-    expDetectorDials[0]->label.setText("SC HP", juce::dontSendNotification);
-    expDetectorDials[1]->label.setText("SC LP", juce::dontSendNotification);
-    for (size_t i = 0; i < expDetectorDials.size(); ++i) setupDetectorFrequency(expDetectorDials[i], i);
-    limiterDials[0] = addDial("limThreshold", "THRESHOLD", "Lower to drive more signal into the limiter.");
-    limiterDials[1] = addDial("limCeiling", "CEILING", "Maximum output sample peak; with True Peak enabled, the target reconstructed peak ceiling.");
-    limiterDials[2] = addDial("limRelease", "RELEASE", "Recovery time; with AUTO, also sets the scale of programme-dependent release.");
-    limiterDials[3] = addDial("limLink", "STEREO LINK", "0% independent left and right limiting; 100% keeps both channels fully linked.");
-    limiterDials[4] = addDial("limHold", "HOLD", "Hold gain reduction after a peak before allowing recovery.");
-    mbCrossDials[0] = addDial("mbLowCross", "LOW/MID", "Low and mid band crossover frequency.");
-    mbCrossDials[1] = addDial("mbHighCross", "MID/HIGH", "Mid and high band crossover frequency.");
-    mbCrossDials[0]->label.setText("LO/MID", juce::dontSendNotification);
-    mbCrossDials[1]->label.setText("MID/HI", juce::dontSendNotification);
-    for (auto* dial : mbCrossDials)
-    {
-        dial->slider.textFromValueFunction = [](double value) {
-            return value >= 1000.0 ? juce::String(value / 1000.0, 3).trimCharactersAtEnd("0").trimCharactersAtEnd(".") + " kHz"
-                                   : juce::String(value, 0) + " Hz";
-        };
-        dial->slider.valueFromTextFunction = [](const juce::String& text) {
-            return text.getFloatValue() * (text.containsIgnoreCase("k") ? 1000.0 : 1.0);
-        };
-        dial->slider.updateText();
-    }
-    const char* mbCaptions[] = { "THRESHOLD", "RATIO", "KNEE", "ATTACK", "RELEASE", "MAKEUP GAIN" };
-    const char* mbTips[] = { "Level at which band compression begins.", "Amount of band compression above threshold.",
-        "Width of the soft-knee transition.", "Time for band gain reduction to rise.",
-        "Time for band gain reduction to recover.", "Gain applied to this band after compression." };
-    for (size_t band = 0; band < dynamis::bandCount; ++band)
-        for (size_t control = 0; control < dynamis::bandControls; ++control)
-            mbBandDials[band][control] = addDial(dynamis::bandIds[band][control], mbCaptions[control], mbTips[control]);
-    for (size_t band = 0; band < dynamis::bandCount; ++band)
-    {
-        const auto name = juce::String(dynamis::bandFullNames[band]) + " Mix";
-        auto* dial = addDial(dynamis::bandMixIds[band], name.toRawUTF8(),
-            "Blend the unprocessed crossover band with its compressed and makeup-adjusted signal. -100% dry, 0% balanced, 100% wet.");
-        mbMixDials[band] = dial;
-        dial->label.setText("MIX", juce::dontSendNotification);
-        dial->slider.setArcOrigin(50.0);
-        dial->slider.textFromValueFunction = [](double value)
-        {
-            const double signedValue = 2.0 * value - 100.0;
-            return juce::String(signedValue == 0.0 ? 0.0 : signedValue, 1) + "%";
-        };
-        dial->slider.valueFromTextFunction = [](const juce::String& text)
-        { return juce::jlimit(0.0, 100.0, 50.0 + 0.5 * static_cast<double>(text.getFloatValue())); };
-        dial->slider.updateText();
-    }
-    const char* abbreviated[] = { "THRESH", "RATIO", "KNEE", "ATT", "REL", "GAIN" };
-    const auto setUnits = [](Dial* dial, const char* suffix, int precision)
-    {
-        const juce::String unit(suffix);
-        dial->slider.textFromValueFunction = [unit, precision](double value)
-        {
-            auto number = juce::String(value == 0.0 ? 0.0 : value, precision);
-            if (precision > 0) number = number.trimCharactersAtEnd("0").trimCharactersAtEnd(".");
-            return number + unit;
-        };
-        dial->slider.valueFromTextFunction = [](const juce::String& text) { return text.getDoubleValue(); };
-        dial->slider.updateText();
-    };
-    setUnits(compAdvancedDials[2], "%", 1);
-    setUnits(compCharacterDials[0], " dB", 1);
-    setUnits(compCharacterDials[1], "%", 1);
-    setUnits(compCharacterDials[2], "%", 1);
-    const char* units[] = { " dB", ":1", " dB", " ms", " ms", " dB" };
-    for (size_t control = 0; control < compressorDials.size(); ++control)
-    {
-        compressorDials[control]->label.setText(abbreviated[control], juce::dontSendNotification);
-        setUnits(compressorDials[control], units[control], 1);
-        for (auto& group : mbBandDials)
-        {
-            group[control]->label.setText(control == 0 ? "THR" : abbreviated[control], juce::dontSendNotification);
-            setUnits(group[control], units[control], 1);
-        }
-    }
-    const char* expLabels[] = { "THRESH", "RATIO", "RANGE", "ATT", "HOLD", "REL", "HYST", "LINK" };
-    const char* expUnits[] = { " dB", ":1", " dB", " ms", " ms", " ms", " dB", "%" };
-    for (size_t i = 0; i < expanderDials.size(); ++i)
-    {
-        expanderDials[i]->label.setText(expLabels[i], juce::dontSendNotification);
-        setUnits(expanderDials[i], expUnits[i], 1);
-    }
-    limiterDials[0]->label.setText("THRESH", juce::dontSendNotification);
-    limiterDials[2]->label.setText("REL", juce::dontSendNotification);
-    setUnits(limiterDials[0], " dB", 1);
-    setUnits(limiterDials[1], " dB", 1);
-    setUnits(limiterDials[2], " ms", 1);
-    limiterDials[3]->label.setText("LINK", juce::dontSendNotification);
-    setUnits(limiterDials[3], "%", 1);
-    setUnits(limiterDials[4], " ms", 1);
-    const auto setupButton = [this](juce::ToggleButton& button, const juce::String& label, const juce::String& fullName, const juce::String& tip)
-    {
-        button.setButtonText(label);
-        button.setName(fullName);
-        button.setTooltip(tip);
-        button.setClickingTogglesState(true);
-        button.setMouseCursor(juce::MouseCursor::PointingHandCursor);
-        button.getProperties().set("standardTextButton", true);
-        button.getProperties().set("yellowActive", true);
-        content.addAndMakeVisible(button);
-    };
-    const auto setupAutomaticButton = [&setupButton](juce::ToggleButton& button, const juce::String& fullName,
-                                                     const juce::String& tip)
-    {
-        setupButton(button, "A", fullName, tip);
-        auto& properties = button.getProperties();
-        properties.remove("standardTextButton");
-        properties.set("statusLedOnly", true);
-        properties.set("ledDiameter", 12.0f);
-        properties.set("letteredAutoButton", true);
-        properties.set("activeColour", knobIndicatorColour.toString());
-    };
-    const auto setupSelector = [this, &setupButton](FxSelectorButton& selector, juce::ToggleButton& power,
-                                                   FxView view, const char* caption, const char* fullName, const char* tip)
-    {
-        setupButton(selector, caption, fullName, tip);
-        selector.getProperties().set("fxSelector", true);
-        selector.setClickingTogglesState(false);
-        selector.onClick = [this, view] { selectFxView(view); };
-        selector.setToggleState(view == fxView, juce::dontSendNotification);
-        if (view != FxView::limiter)
-        {
-            const auto stage = view == FxView::compressor ? dynamis::FxStage::compressor
-                : view == FxView::expander ? dynamis::FxStage::expander : dynamis::FxStage::multiband;
-            selector.setTooltip(juce::String(tip) + " Click to select this effect; drag to another FX slot to swap processing order.");
-            selector.onOrderDrag = [this, stage](const juce::MouseEvent& event, bool firstMove) { moveFxOrderDrag(event, stage, firstMove); };
-            selector.onOrderDrop = [this](const juce::MouseEvent& event) { finishFxOrderDrag(event); };
-        }
-        power.setButtonText({});
-        power.setName(fullName);
-        power.setTooltip(tip);
-        power.setClickingTogglesState(true);
-        power.setMouseCursor(juce::MouseCursor::PointingHandCursor);
-        power.getProperties().set("statusLedOnly", true);
-        power.getProperties().set("sequencerBankPower", true);
-        power.getProperties().set("activeColour", juce::Colour(0xff42d6ff).toString());
-        content.addAndMakeVisible(power);
-        power.toFront(false);
-    };
-    for (size_t band = 0; band < dynamis::bandCount; ++band)
-    {
-        const juce::String bandName(dynamis::bandFullNames[band]);
-        auto& box = mbModeBoxes[band];
-        // Alphabetical menu, stable mapping to BandMode values.
-        box.addItem("Both", 3);
-        box.addItem("Down", 1);
-        box.addItem("Up", 2);
-        box.setName(bandName + " Compression Direction");
-        box.setTooltip("Downward reduces loud peaks; Upward lifts quiet detail; Both combines them around the threshold.");
-        box.setJustificationType(juce::Justification::centred);
-        box.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff19151f));
-        box.setColour(juce::ComboBox::textColourId, knobValueColour);
-        box.setColour(juce::ComboBox::outlineColourId, knobTrackColour);
-        box.setColour(juce::ComboBox::arrowColourId, knobIndicatorColour);
-        box.setScrollWheelEnabled(true);
-        box.getProperties().set("compactClosedCombo", true);
-        box.getProperties().set("midiLearnId", dynamis::bandModeIds[band]);
-        content.addAndMakeVisible(box);
-        mbModeAttachments[band] = std::make_unique<dca::SortedChoiceAttachment>(
-            *processor.parameters.getParameter(dynamis::bandModeIds[band]), box);
-        auto& link = mbLinkBoxes[band];
-        for (int choice = 0; choice < 5; ++choice)
-            link.addItem(juce::String(choice * 25) + "%", choice + 1);
-        link.setName(bandName + " Stereo Link");
-        link.setTooltip("Stereo Link: 0% independent left/right, 100% fully linked. Intermediate values blend independent and shared gain in dB.");
-        link.setJustificationType(juce::Justification::centred);
-        link.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff19151f));
-        link.setColour(juce::ComboBox::textColourId, knobValueColour);
-        link.setColour(juce::ComboBox::outlineColourId, knobTrackColour);
-        link.setColour(juce::ComboBox::arrowColourId, knobIndicatorColour);
-        link.setScrollWheelEnabled(true);
-        link.getProperties().set("compactClosedCombo", true);
-        link.getProperties().set("midiLearnId", dynamis::bandLinkIds[band]);
-        content.addAndMakeVisible(link);
-        mbLinkAttachments[band] = std::make_unique<dca::SortedChoiceAttachment>(
-            *processor.parameters.getParameter(dynamis::bandLinkIds[band]), link);
-        auto& power = mbBandPowerButtons[band];
-        power.setButtonText({});
-        power.setName(bandName + " Power");
-        power.setTooltip("Enables compression and makeup for this band. Off passes the band without processing; Solo temporarily overrides Off.");
-        power.setClickingTogglesState(true);
-        power.getProperties().set("statusLedOnly", true);
-        power.getProperties().set("sequencerBankPower", true);
-        power.getProperties().set("activeColour", powerLedColour.toString());
-        power.getProperties().set("midiLearnId", dynamis::bandBypassIds[band]);
-        content.addAndMakeVisible(power);
-        // Keep the original inverted Bypass parameter and automation ID.
-        // Existing saved states and MIDI mappings therefore remain valid.
-        mbBandPowerAttachments[band] = std::make_unique<juce::ParameterAttachment>(
-            *processor.parameters.getParameter(dynamis::bandBypassIds[band]),
-            [this, band](float value) {
-                mbBandPowerButtons[band].setToggleState(value < 0.5f, juce::dontSendNotification);
-            });
-        power.onClick = [this, band] {
-            mbBandPowerAttachments[band]->setValueAsCompleteGesture(
-                mbBandPowerButtons[band].getToggleState() ? 0.0f : 1.0f);
-        };
-        mbBandPowerAttachments[band]->sendInitialUpdate();
-        setupButton(mbSoloButtons[band], "SOLO", bandName + " Solo",
-            "Auditions this band in the multiband wet path, temporarily overriding its power-off state. Multiple solos combine.");
-        mbSoloButtons[band].getProperties().set("midiLearnId", dynamis::bandSoloIds[band]);
-        mbSoloAttachments[band] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-            processor.parameters, dynamis::bandSoloIds[band], mbSoloButtons[band]);
-        setupButton(mbRmsButtons[band], "RMS", bandName + " RMS Detection",
-            "Switches this band's stereo-linked detector from Peak to 10 ms RMS for smoother response to sustained signals. Applies to all compression directions.");
-        mbRmsButtons[band].getProperties().set("midiLearnId", dynamis::bandRmsIds[band]);
-        mbRmsAttachments[band] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-            processor.parameters, dynamis::bandRmsIds[band], mbRmsButtons[band]);
-        setupAutomaticButton(mbAutoReleaseButtons[band], bandName + " Automatic Release",
-            "Adapts this band's release to signal demand (approximately 0.35 to 3 times the REL setting). Applies to Peak/RMS, all directions and stereo links.");
-        mbAutoReleaseButtons[band].getProperties().set("midiLearnId", dynamis::bandAutoReleaseIds[band]);
-        mbAutoReleaseAttachments[band] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-            processor.parameters, dynamis::bandAutoReleaseIds[band], mbAutoReleaseButtons[band]);
-    }
-    const auto setupSlope = [this](SteppedComboBox& box, const char* id, const char* name, const char* tip)
-    {
-        box.setName(name);
-        box.setTooltip(tip);
-        box.setJustificationType(juce::Justification::centred);
-        box.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff19151f));
-        box.setColour(juce::ComboBox::textColourId, knobValueColour);
-        box.setColour(juce::ComboBox::outlineColourId, knobTrackColour);
-        box.setColour(juce::ComboBox::arrowColourId, knobIndicatorColour);
-        box.getProperties().set("compactClosedCombo", true);
-        box.getProperties().set("midiLearnId", id);
-        content.addAndMakeVisible(box);
-    };
-    mbSlopeBox.addItem("6 dB", 1);
-    mbSlopeBox.addItem("12 dB", 2);
-    mbSlopeBox.addItem("24 dB", 3);
-    setupSlope(mbSlopeBox, "mbSlope", "Low/Mid Crossover Slope",
-        "Selects 6, 12 or 24 dB/octave for the Low/Mid crossover; Mid/High follows this choice when set to LINK.");
-    mbSlopeAttachment = std::make_unique<dca::SortedChoiceAttachment>(
-        *processor.parameters.getParameter("mbSlope"), mbSlopeBox);
-    mbHighSlopeBox.addItem("LINK", 1);
-    mbHighSlopeBox.addItem("6 dB", 2);
-    mbHighSlopeBox.addItem("12 dB", 3);
-    mbHighSlopeBox.addItem("24 dB", 4);
-    setupSlope(mbHighSlopeBox, "mbHighSlope", "Mid/High Crossover Slope",
-        "LINK follows Low/Mid. Select 6, 12 or 24 dB/octave to set the Mid/High crossover independently.");
-    mbHighSlopeAttachment = std::make_unique<dca::SortedChoiceAttachment>(
-        *processor.parameters.getParameter("mbHighSlope"), mbHighSlopeBox);
-    setupSelector(compViewButton, compPowerButton, FxView::compressor, "COMP", "Compressor", "Reduces dynamic range above the threshold.");
-    setupSelector(multibandTabButton, mbPowerButton, FxView::multiband, "MBC", "Multi-Band Compressor", "Compresses low, mid and high frequency bands independently.");
-    setupSelector(limViewButton, limPowerButton, FxView::limiter, "LMTR", "Limiter", "Limits output sample peaks to the selected ceiling.");
-    setupSelector(expViewButton, expPowerButton, FxView::expander, "EXP", "Expander", "Attenuates signals below the threshold using expansion or noise gating.");
-    // Expose each option group in its own vertical radio column. The
-    // attachments keep the original choice IDs and actual indices, including
-    // existing presets, host automation and grouped MIDI Learn.
-    const auto setupChoiceRadios = [this](auto& radios, juce::Label& heading,
-        std::unique_ptr<juce::ParameterAttachment>& attachment, const juce::StringArray& captions,
-        const char* id, const char* label, const char* fullName, const char* tip)
-    {
-        dca::compactRadio::configureHeading(heading);
-        heading.setText(label, juce::dontSendNotification);
-        heading.setName(fullName);
-        heading.setTooltip(tip);
-        heading.setInterceptsMouseClicks(false, false);
-        content.addAndMakeVisible(heading);
-        auto* const group = &radios;
-        for (size_t i = 0; i < radios.size(); ++i)
-        {
-            auto& radio = radios[i];
-            radio.setButtonText(captions[static_cast<int>(i)]);
-            radio.setName(fullName);
-            radio.setTooltip(tip);
-            dca::compactRadio::configure(radio);
-            radio.getProperties().set("dimChoiceRadio", true);
-            radio.getProperties().set("midiLearnId", id);
-            radio.setClickingTogglesState(false);
-            content.addAndMakeVisible(radio);
-        }
-        if (auto* parameter = processor.parameters.getParameter(id))
-        {
-            attachment = std::make_unique<juce::ParameterAttachment>(*parameter,
-                [group](float value)
-                {
-                    const int selected = juce::jlimit(0, static_cast<int>(group->size()) - 1, juce::roundToInt(value));
-                    for (size_t i = 0; i < group->size(); ++i)
-                        (*group)[i].setToggleState(static_cast<int>(i) == selected, juce::dontSendNotification);
-                }, nullptr);
-            auto* const binding = attachment.get();
-            for (size_t i = 0; i < radios.size(); ++i)
-                radios[i].onClick = [binding, i] { binding->setValueAsCompleteGesture(static_cast<float>(i)); };
-            attachment->sendInitialUpdate();
-        }
-    };
-    juce::StringArray kneeCaptions { "Off" }, lookCaptions { "Off" }, osCaptions { "Off" };
-    for (size_t i = 1; i < dynamis::expanderKneeWidths.size(); ++i)
-        kneeCaptions.add(juce::String(dynamis::expanderKneeWidth(static_cast<int>(i)), 0) + " dB");
-    setupChoiceRadios(expKneeRadios, expKneeHeading, expKneeAttachment, kneeCaptions,
-        "expKnee", "KNEE", "Knee",
-        "Smooths the expansion curve immediately below the threshold. Off is a hard knee; 3, 6 or 12 dB progressively soften the transition. Ignored in Noise Gate mode.");
-    for (size_t i = 1; i < dynamis::lookaheadTimesMs.size(); ++i)
-        lookCaptions.add(juce::String(dynamis::lookaheadTimesMs[i], 0) + " ms");
-    for (size_t i = 1; i < dynamis::limiterOversamplingFactors.size(); ++i)
-        osCaptions.add(juce::String(dynamis::limiterOversamplingFactors[i]) + "x");
-    setupChoiceRadios(limLookaheadRadios, limLookaheadHeading, limLookaheadAttachment, lookCaptions,
-        "limLookahead", "LOOK", "Limiter Lookahead",
-        "Anticipates peaks with a gradual gain attack. Off removes lookahead latency; Oversampling and True Peak may add their own latency. Change with playback stopped for best host compensation.");
-    setupChoiceRadios(limOversamplingRadios, limOversamplingHeading, limOversamplingAttachment, osCaptions,
-        "limOversampling", "OS", "Limiter Oversampling",
-        "Processes limiting at 2, 4 or 8 times the host sample rate using linear-phase filters. Off retains the native sample rate. Changes plugin latency; adjust with playback stopped.");
-    setupButton(limTruePeakButton, "TP", "Limiter True Peak",
-        "Estimates inter-sample peaks after downsampling and applies conservative protection. Adds latency independently of Oversampling and Lookahead.");
-    limTruePeakButton.getProperties().set("midiLearnId", "limTruePeak");
-    limTruePeakAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        processor.parameters, "limTruePeak", limTruePeakButton);
-    setupAutomaticButton(limAutoButton, "Automatic Release", "Automatic release: recover faster after short peaks and slower under sustained gain reduction. RELEASE sets the base time.");
-    limAutoButton.getProperties().set("midiLearnId", "limAuto");
-    limAutoAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        processor.parameters, "limAuto", limAutoButton);
-    setupButton(expGateButton, "GATE", "Noise Gate Mode", "Use a noise gate instead of downward expansion; RANGE sets attenuation.");
-    expGateButton.getProperties().set("midiLearnId", "expGate");
-    setupButton(expExternalButton, "EXT SC", "External Sidechain", "Uses the host sidechain input to trigger expansion or noise gating independently of the compressor. Falls back to internal detection if the host sidechain bus is disabled.");
-    expExternalButton.getProperties().set("midiLearnId", "expExternal");
-    expExternalAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        processor.parameters, "expExternal", expExternalButton);
-    expGateAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        processor.parameters, "expGate", expGateButton);
-    setupButton(expRmsButton, "PEAK", "Peak/RMS Detection",
-        "Switch between Peak and 10 ms RMS detection of the filtered sidechain in Expander and Noise Gate modes.");
-    expRmsButton.getProperties().set("midiLearnId", "expRms");
-    expRmsAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        processor.parameters, "expRms", expRmsButton);
-    setupAutomaticButton(expAutoReleaseButton, "Automatic Release",
-        "Adapts closing speed to the duration of the active signal: quicker after brief hits, slower after sustained notes. RELEASE sets the base time; ATTACK, HOLD and HYSTERESIS remain independent.");
-    expAutoReleaseButton.getProperties().set("midiLearnId", "expAutoRelease");
-    expAutoReleaseAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        processor.parameters, "expAutoRelease", expAutoReleaseButton);
-    expPowerButton.getProperties().set("midiLearnId", "expEnabled");
-    expPowerAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        processor.parameters, "expEnabled", expPowerButton);
-    mbPowerButton.getProperties().set("midiLearnId", "mbEnabled");
-    mbPowerAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        processor.parameters, "mbEnabled", mbPowerButton);
-    setupButton(compRmsButton, "PEAK", "Compressor Detection", "Switch between peak and RMS detection.");
-    setupAutomaticButton(compAutoButton, "Automatic Makeup", "Automatic static makeup compensation; manual MAKEUP remains an offset.");
-    setupAutomaticButton(compAutoReleaseButton, "Automatic Release",
-        "Program-dependent release: shorter recovery after brief peaks, slower recovery under sustained compression. RELEASE sets the base time.");
-    setupButton(compExternalButton, "EXT SC", "External Sidechain", "Use the host sidechain input for the compressor; internal detection if the bus is disabled.");
-    compRmsButton.getProperties().set("midiLearnId", "compRms");
-    compAutoButton.getProperties().set("midiLearnId", "compAuto");
-    compAutoReleaseButton.getProperties().set("midiLearnId", "compAutoRelease");
-    compExternalButton.getProperties().set("midiLearnId", "compExternal");
-    compRmsAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        processor.parameters, "compRms", compRmsButton);
-    compAutoAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        processor.parameters, "compAuto", compAutoButton);
-    compAutoReleaseAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        processor.parameters, "compAutoRelease", compAutoReleaseButton);
-    compExternalAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        processor.parameters, "compExternal", compExternalButton);
-    setupButton(sidechainListenButton, "LISTEN", "Sidechain Listen",
-        "Audition the selected internal or external sidechain after its detector filters. Turn off to return to normal audio; OUT and final limiter remain active.");
-    sidechainListenButton.onClick = [this]
-    {
-        const auto source = fxView == FxView::expander ? dynamis::AuditionSource::expander : dynamis::AuditionSource::compressor;
-        const bool enabled = bypassButton.getToggleState()
-            && (source == dynamis::AuditionSource::expander ? expPowerButton.getToggleState() : compPowerButton.getToggleState());
-        const bool wanted = enabled && sidechainListenButton.getToggleState();
-        processor.setSidechainAudition(wanted ? source : dynamis::AuditionSource::off);
-        sidechainListenButton.setToggleState(wanted, juce::dontSendNotification);
-        deltaButton.setToggleState(false, juce::dontSendNotification);
-    };
-    setupButton(deltaButton, juce::String::fromUTF8("\xce\x94"), "Delta Monitoring",
-        "Audition the latency-aligned input minus the complete processed output. Temporary monitor only; turn off before recording or exporting.");
-    deltaButton.onClick = [this]
-    {
-        const bool wanted = deltaButton.getToggleState() && bypassButton.getToggleState() && !presetBrowserOpen;
-        processor.setSidechainAudition(wanted ? dynamis::AuditionSource::delta : dynamis::AuditionSource::off);
-        deltaButton.setToggleState(wanted, juce::dontSendNotification);
-        sidechainListenButton.setToggleState(false, juce::dontSendNotification);
-    };
-    deltaButton.getProperties().set("deltaIcon", true);
-    compPowerButton.getProperties().set("midiLearnId", "compEnabled");
-    limPowerButton.getProperties().set("midiLearnId", "limEnabled");
-    compPowerAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        processor.parameters, "compEnabled", compPowerButton);
-    limPowerAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        processor.parameters, "limEnabled", limPowerButton);
     mixDial = addDial(
         "mix", "MIX",
         "Blend dry and processed audio.");
-    mixDial->slider.setArcOrigin(50.0);
-    mixDial->slider.setDoubleClickReturnValue(true, 100.0);
+    mixDial->slider.setCentreDetent(50.0, 2.0);
+    mixDial->slider.setDoubleClickReturnValue(true, 50.0);
     mixDial->slider.textFromValueFunction = [](double value)
     {
         const double signedValue = 2.0 * value - 100.0;
@@ -4477,13 +4078,12 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
     mixDial->slider.updateText();
     outputDial = addDial(
         "output", "OUT",
-        "Adjust the output level before the limiter. 0 dB is unity gain.");
-    setUnits(outputDial, " dB", 1);
-    outputDial->slider.setArcOrigin(0.0);
+        "Adjust the final output level. 0 dB is unity gain.");
+    outputDial->slider.setCentreDetent(0.0, 0.6);
     outputDial->slider.setDoubleClickReturnValue(true, 0.0);
     themeDial = addDial(
         "", "THEME",
-        "Fade between background artwork and the selected colour gradient.",
+        "Fade from artwork to the selected theme gradient.",
         false);
     themeDial->label.setJustificationType(juce::Justification::centred);
     themeDial->slider.setRange(0.0, 100.0, 0.1);
@@ -4521,43 +4121,21 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
         if (sequencerPanel != nullptr) sequencerPanel->repaint();
     };
 
-    componentThemeEditor = std::make_unique<templateTheme::ComponentThemeEditor>(*this,
-        processor.componentPalette(), processor.componentThemeFile(), processor.componentThemeSettings(),
-        [this] { processor.componentThemeChanged(); refreshComponentTheme(); },
-        [this](const juce::String& message) { information.setText(message, juce::dontSendNotification); },
-        [this](bool visible) { componentThemeButton.setToggleState(visible, juce::dontSendNotification); });
-    componentThemeButton.setName("Theme Editor");
-    componentThemeButton.setTooltip("Customise and share the component colour palette");
-    componentThemeButton.setMouseCursor(juce::MouseCursor::PointingHandCursor);
-    componentThemeButton.getProperties().set("themeGearIcon", true);
-    componentThemeButton.getProperties().set("yellowActive", true);
-    componentThemeButton.getProperties().set("activeColour", presetAccentColour.toString());
-    componentThemeButton.setClickingTogglesState(false);
-    componentThemeButton.onClick = [this] {
-        componentThemeEditor->setZoomScale(juce::jmin(static_cast<float>(getWidth()) / designWidth,
-            static_cast<float>(getHeight()) / activeDesignHeight()));
-        componentThemeEditor->show(!componentThemeEditor->isVisible());
-    };
-    content.addAndMakeVisible(componentThemeButton);
-
     browserMixDial = addDial(
         "mix", "MIX",
         "Adjust the main Mix level while the preset browser is open.");
     browserMixDial->parameterId.clear();
     browserMixDial->slider.onSavedStateReset = [this]
     {
-        const auto saved = processor.getSavedParameterValue("mix");
-        if (! saved.has_value()) return false;
-        browserMixDial->slider.setValue(*saved, juce::sendNotificationSync);
-        return true;
+        return restoreDialFromSavedState(*mixDial);
     };
     browserMixDial->label.parameterIdProvider = {};
     browserMixDial->label.setInterceptsMouseClicks(true, false);
     browserMixDial->slider.setTextBoxStyle(
         juce::Slider::NoTextBox, false, 0, 0);
     browserMixDial->slider.getProperties().set("afterglowTopBarKnob", true);
-    browserMixDial->slider.setArcOrigin(50.0);
-    browserMixDial->slider.setDoubleClickReturnValue(true, 100.0);
+    browserMixDial->slider.setCentreDetent(50.0, 2.0);
+    browserMixDial->slider.setDoubleClickReturnValue(true, 50.0);
     browserMixDial->slider.textFromValueFunction = [](double value)
     {
         const double signedValue = 2.0 * value - 100.0;
@@ -4568,6 +4146,489 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
     browserMixDial->slider.updateText();
     browserMixDial->slider.setVisible(false);
     browserMixDial->label.setVisible(false);
+
+    for (size_t i = 0; i < transform::modules::count; ++i)
+    {
+        const auto& module = transform::modules::info[i];
+        auto& tab = moduleTabs[i];
+        tab.setName(module.name);
+        tab.setButtonText(module.name);
+        tab.setTooltip(module.description);
+        tab.getProperties().set("moduleTabStyle", true);
+        tab.setClickingTogglesState(false);
+        tab.onClick = [this, i] { selectModule(static_cast<int>(i)); };
+        content.addAndMakeVisible(tab);
+
+        auto& power = modulePower[i];
+        power.getProperties().set("midiLearnId", module.parameterId);
+        power.setName(module.name);
+        power.setTooltip(module.description);
+        power.getProperties().set("statusLedOnly", true);
+        power.getProperties().set("modulePowerLed", true);
+        power.getProperties().set("activeColour", juce::Colour(0xff34d6c6).toString());
+        power.setClickingTogglesState(true);
+        tab.addAndMakeVisible(power);
+        moduleAttachments[i] = std::make_unique<
+            juce::AudioProcessorValueTreeState::ButtonAttachment>(
+                processor.parameters, module.parameterId, power);
+    }
+    const auto configureModuleLabel = [this](juce::Label& label, float fontSize,
+                                               juce::Colour colour, bool bold)
+    {
+        label.setJustificationType(juce::Justification::centred);
+        label.setFont(juce::Font(juce::FontOptions(fontSize, bold ? juce::Font::bold : juce::Font::plain)));
+        label.setColour(juce::Label::textColourId, colour);
+        label.setInterceptsMouseClicks(false, false);
+        content.addAndMakeVisible(label);
+    };
+    tunerDisplay.setInterceptsMouseClicks(false, false);
+    content.addAndMakeVisible(tunerDisplay);
+    grainDisplay.setInterceptsMouseClicks(false, false);
+    content.addAndMakeVisible(grainDisplay);
+    pitchSemitonesDial = addDial("pitchSemitones", "PITCH", "Transpose the signal by up to two octaves in either direction.");
+    pitchSemitonesDial->slider.setCentreDetent(0.0, 0.5);
+    pitchSemitonesDial->slider.setDoubleClickReturnValue(true, 0.0);
+    pitchFineDial = addDial("pitchFine", "FINE", "Adjust pitch by up to 100 cents above or below the selected interval.");
+    pitchFineDial->slider.setCentreDetent(0.0, 2.0);
+    pitchFineDial->slider.setDoubleClickReturnValue(true, 0.0);
+    pitchFormantDial = addDial("pitchFormant", "FORMANT", "Chords: shift resonance independently of the note.");
+    pitchFormantDial->slider.setCentreDetent(0.0, 0.2);
+    pitchFormantDial->slider.setDoubleClickReturnValue(true, 0.0);
+    pitchExtraDials[0] = addDial("pitchPreserve", "PRESERVE", "Chords: compensate for resonance shifts caused by transposition.");
+    pitchExtraDials[1] = addDial("pitchGlide", "GLIDE", "Time to glide between manual pitch values.");
+    pitchExtraDials[2] = addDial("pitchDetune", "DETUNE", "Separate left and right pitch by up to 100 cents.");
+    pitchExtraDials[3] = addDial("pitchTransient", "TRANSIENT", "Chords: reduce phase smearing; Beats: increase attack preservation.");
+    pitchExtraDials[4] = addDial("pitchBlend", "BLEND", "Mix the pitch effect with the tuned or unprocessed input.");
+    pitchExtraDials[5] = addDial("pitchFeedback", "FEEDBACK", "Recirculate the shifted sound for cascading pitch repeats.");
+    for (auto* dial : pitchExtraDials) dial->slider.setDoubleClickReturnValue(true, 0.0);
+    pitchExtraDials[4]->slider.setDoubleClickReturnValue(true, 100.0);
+    for (std::size_t i = 0; i < transform::harmony::voiceCount; ++i)
+    {
+        const auto& voice = transform::harmony::info[i];
+        auto& voicePower = harmonyVoicePower[i];
+        const auto number = juce::String(static_cast<int>(i + 1));
+        voicePower.getProperties().set("midiLearnId", transform::harmony::powerIds[i]);
+        voicePower.setButtonText(number);
+        voicePower.setName("VOICE " + number);
+        voicePower.setTooltip("Add an independently transposed harmony voice to the lead.");
+        voicePower.getProperties().set("statusLedOnly", true);
+        voicePower.getProperties().set("activeColour", tempoSyncLedColour.toString());
+        voicePower.setClickingTogglesState(true);
+        content.addAndMakeVisible(voicePower);
+        harmonyVoiceAttachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+            processor.parameters, transform::harmony::powerIds[i], voicePower);
+        auto& knobs = harmonyDials[i];
+        knobs[0] = addDial(voice.intervalId, "INT", "Transpose this voice relative to the lead by up to two octaves.");
+        knobs[0]->slider.setName("INTERVAL");
+        knobs[0]->label.setName("INTERVAL");
+        knobs[0]->slider.setCentreDetent(0.0, 0.5);
+        knobs[0]->slider.setDoubleClickReturnValue(true, voice.defaultInterval);
+        knobs[1] = addDial(voice.panId, "PAN", "Balance this voice between left and right in stereo.");
+        knobs[1]->slider.setCentreDetent(0.0, 2.0);
+        knobs[1]->slider.setDoubleClickReturnValue(true, 0.0);
+        knobs[2] = addDial(voice.levelId, "LEVEL", "Add this voice to the lead. Zero mutes the voice.");
+        knobs[2]->slider.setDoubleClickReturnValue(true, 0.0);
+        knobs[3] = addDial(voice.formantId, "FORMANT", "Shift this harmony voice's resonances relative to the lead.");
+        knobs[4] = addDial(voice.humanId, "HUMAN", "Add voice-specific detuning and timing offsets.");
+        knobs[5] = addDial(voice.delayId, "DELAY", "Delay this harmony voice independently of the lead.");
+        knobs[3]->slider.setCentreDetent(0.0, 0.2);
+        for (std::size_t j = 3; j < knobs.size(); ++j)
+            knobs[j]->slider.setDoubleClickReturnValue(true, 0.0);
+        for (auto* dial : knobs)
+        {
+            dial->slider.getProperties().set("compactHarmonyReadout", true);
+            dial->slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 53, 13);
+            dial->label.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
+        }
+    }
+    const auto configureTuneChoice = [&](juce::Label& label, juce::ComboBox& box,
+                                        const char* caption, const char* help, const auto& names)
+    {
+        configureModuleLabel(label, 10.5f, knobLabelColour, true);
+        label.setText(caption, juce::dontSendNotification);
+        label.setName(caption);
+        label.setTooltip(help);
+        label.setInterceptsMouseClicks(true, false);
+        box.setName(caption);
+        box.setTooltip(help);
+        box.setJustificationType(juce::Justification::centred);
+        box.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff19151f));
+        box.setColour(juce::ComboBox::textColourId, knobValueColour);
+        box.setColour(juce::ComboBox::outlineColourId, knobTrackColour);
+        box.setColour(juce::ComboBox::arrowColourId, knobIndicatorColour);
+        box.setScrollWheelEnabled(true);
+        box.getProperties().set("compactClosedCombo", true);
+        int item = 1;
+        for (const auto* name : names) box.addItem(name, item++);
+        content.addAndMakeVisible(box);
+    };
+    configureModuleLabel(harmonyModeLabel, 10.5f, knobLabelColour, true);
+    harmonyModeLabel.setText("MODE", juce::dontSendNotification);
+    harmonyModeLabel.setName("MODE");
+    harmonyModeLabel.setTooltip("Fixed intervals, TUNE scale harmonies or held MIDI notes.");
+    harmonyModeLabel.setInterceptsMouseClicks(true, false);
+    constexpr std::array<const char*, 3> modeHelp {{ "Use fixed chromatic intervals.", "Constrain harmonies to the TUNE scale.", "Assign held MIDI notes to the harmony voices." }};
+    for (std::size_t i = 0; i < harmonyModeButtons.size(); ++i)
+    {
+        auto& button = harmonyModeButtons[i];
+        button.getProperties().set("midiLearnId", "harmonyMode");
+        button.setButtonText(juce::String(transform::harmony::modeNames[i]).toUpperCase());
+        button.setName(button.getButtonText());
+        button.setTooltip(modeHelp[i]);
+        button.setClickingTogglesState(false);
+        button.setColour(juce::ToggleButton::textColourId, knobLabelColour);
+        button.getProperties().set("sequencerLabelStyle", true);
+        button.getProperties().set("harmonyRadioStyle", true);
+        button.getProperties().set("fixedLedCentreX", 9.0f);
+        button.getProperties().set("activeColour", juce::Colour(0xffffad42).toString());
+        button.onClick = [this, i]
+        {
+            if (harmonyModeAttachment != nullptr)
+                harmonyModeAttachment->setValueAsCompleteGesture(static_cast<float>(i));
+        };
+        content.addAndMakeVisible(button);
+    }
+    if (auto* parameter = processor.parameters.getParameter("harmonyMode"))
+    {
+        harmonyModeAttachment = std::make_unique<juce::ParameterAttachment>(*parameter, [this](float value)
+        {
+            const int choice = juce::jlimit(0, 2, juce::roundToInt(value));
+            for (std::size_t i = 0; i < harmonyModeButtons.size(); ++i)
+                harmonyModeButtons[i].setToggleState(static_cast<int>(i) == choice, juce::dontSendNotification);
+        });
+        harmonyModeAttachment->sendInitialUpdate();
+    }
+    freqDials[0] = addDial("freqShift", "SHIFT", "Move frequencies by a fixed number of Hz.");
+    freqDials[1] = addDial("freqOffset", "OFFSET", "Separate right and left shifts in stereo.");
+    for (std::size_t i = 0; i < 2; ++i)
+        freqDials[i]->slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 80, 18);
+    freqDials[2] = addDial("freqFeedback", "FEEDBACK", "Feed the shifted signal back into the shifter.");
+    freqDials[3] = addDial("freqDelay", "DELAY", "Time between successive feedback shifts.");
+    freqDials[4] = addDial("freqModRate", "MOD RATE", "Rate of sinusoidal frequency-shift modulation.");
+    freqDials[5] = addDial("freqModDepth", "MOD DEPTH", "Amount of frequency-shift modulation in Hz.");
+    freqDials[6] = addDial("freqPhase", "PHASE", "Right-channel carrier phase relative to the left.");
+    freqDials[7] = addDial("freqCutoff", "FB LP", "Low-pass cutoff for the recirculating signal only.");
+    freqDials[8] = addDial("freqBlend", "BLEND", "Mix this module with its unprocessed input.");
+    freqDials[6]->slider.setCentreDetent(0.0, 2.0);
+    freqDials[0]->slider.setCentreDetent(0.0, 2.0);
+    freqDials[1]->slider.setCentreDetent(0.0, 2.0);
+    constexpr std::array<double, 9> freqDefaults {{ 0.0, 0.0, 0.0, 20.0, 1.0, 0.0, 0.0, 12000.0, 100.0 }};
+    for (std::size_t i = 0; i < freqDials.size(); ++i)
+        freqDials[i]->slider.setDoubleClickReturnValue(true, freqDefaults[i]);
+    freqSyncButton.getProperties().set("midiLearnId", "freqSync");
+    freqSyncButton.setButtonText("SYNC");
+    freqSyncButton.setName("SYNC");
+    freqSyncButton.setTooltip("Synchronise the feedback delay to host tempo.");
+    freqSyncButton.setClickingTogglesState(true);
+    freqSyncButton.setColour(juce::ToggleButton::textColourId, knobLabelColour);
+    freqSyncButton.getProperties().set("activeColour", tempoSyncLedColour.toString());
+    freqSyncButton.getProperties().set("sequencerLabelStyle", true);
+    content.addAndMakeVisible(freqSyncButton);
+    freqSyncAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(processor.parameters, "freqSync", freqSyncButton);
+    freqSyncButton.onClick = [this] { updateModuleStatus(); };
+    freqRelativeButton.getProperties().set("midiLearnId", "freqRelative");
+    freqRelativeButton.setButtonText("RELATIVE");
+    freqRelativeButton.setName("RELATIVE");
+    freqRelativeButton.setTooltip("Set shift as a percentage of the detected fundamental instead of fixed Hz.");
+    freqRelativeButton.setClickingTogglesState(true);
+    freqRelativeButton.setColour(juce::ToggleButton::textColourId, knobLabelColour);
+    freqRelativeButton.getProperties().set("activeColour", tempoSyncLedColour.toString());
+    freqRelativeButton.getProperties().set("sequencerLabelStyle", true);
+    content.addAndMakeVisible(freqRelativeButton);
+    freqRelativeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(processor.parameters, "freqRelative", freqRelativeButton);
+    freqRelativeButton.onClick = [this] { updateModuleStatus(); };
+    freqRelativeDial = addDial("freqRelativeShift", "SHIFT", "Shift frequencies by this percentage of the detected fundamental.");
+    freqRelativeDial->slider.setCentreDetent(0.0, 0.5);
+    freqRelativeDial->slider.setDoubleClickReturnValue(true, 0.0);
+    freqDivisionDial = addDial("freqDivision", "DELAY", "Time between successive feedback shifts in host-tempo note divisions.");
+    freqDivisionDial->slider.textFromValueFunction = [](double value)
+    {
+        return juce::String(transform::freq::syncNames[static_cast<std::size_t>(juce::jlimit(1, 8, juce::roundToInt(value)))]);
+    };
+    freqDivisionDial->slider.valueFromTextFunction = [](const juce::String& text)
+    {
+        for (int i = 1; i <= 8; ++i)
+            if (text.trim().equalsIgnoreCase(transform::freq::syncNames[static_cast<std::size_t>(i)])) return static_cast<double>(i);
+        return 3.0;
+    };
+    freqDivisionDial->slider.setDoubleClickReturnValue(true, 3.0);
+    freqDivisionDial->slider.updateText();
+    for (std::size_t i = 0; i < grainDials.size(); ++i)
+    {
+        if (i == 17) continue; // SYNC is the separate S LED, not a rotary.
+        const auto& grainParameter = transform::grain::info[i];
+        auto* dial = grainDials[i] = addDial(grainParameter.id, grainParameter.name, grainParameter.help);
+        dial->slider.setName(transform::grain::helpName(grainParameter));
+        dial->label.setName(transform::grain::helpName(grainParameter));
+        dial->label.getProperties().set("unscaledGrainHeading", true);
+        dial->slider.setDoubleClickReturnValue(true, grainParameter.initial);
+        if (grainParameter.low < 0 && grainParameter.high > 0) dial->slider.setCentreDetent(0.0, grainParameter.step * 2.0);
+        dial->slider.getProperties().set("compactHarmonyReadout", true);
+        dial->slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 60, 13);
+        dial->label.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
+    }
+    grainSyncButton.getProperties().set("midiLearnId", "grainSync");
+    grainSyncButton.getProperties().set("statusLedOnly", true);
+    grainSyncButton.getProperties().set("activeColour", juce::Colour(0xffffad42).toString());
+    grainSyncButton.setName(transform::grain::helpName(transform::grain::info[17]));
+    grainSyncButton.setTooltip(transform::grain::info[17].help);
+    grainSyncButton.setClickingTogglesState(true);
+    content.addAndMakeVisible(grainSyncButton);
+    grainSyncAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(processor.parameters, "grainSync", grainSyncButton);
+    grainSyncButton.onClick = [this] { updateModuleStatus(); };
+    configureModuleLabel(grainSyncLabel, 10.5f, knobLabelColour, true);
+    grainSyncLabel.setText("S", juce::dontSendNotification);
+    grainSyncLabel.setName(transform::grain::helpName(transform::grain::info[17]));
+    grainSyncLabel.setBorderSize(juce::BorderSize<int>(0));
+    grainSyncLabel.setMinimumHorizontalScale(1.0f);
+    grainSyncLabel.setTooltip(transform::grain::info[17].help);
+    grainSyncLabel.setInterceptsMouseClicks(true, false);
+    grainDials[20]->slider.textFromValueFunction = [](double value)
+    {
+        return juce::String(transform::grain::divisionNames[static_cast<std::size_t>(juce::jlimit(1, transform::grain::divisionCount, juce::roundToInt(value)) - 1)]);
+    };
+    grainDials[20]->slider.valueFromTextFunction = [](const juce::String& text)
+    {
+        for (int i = 1; i <= transform::grain::divisionCount; ++i)
+            if (text.trim().equalsIgnoreCase(transform::grain::divisionNames[static_cast<std::size_t>(i - 1)])) return static_cast<double>(i);
+        return static_cast<double>(transform::grain::defaultDivision);
+    };
+    grainDials[20]->slider.updateText();
+    freezeDials[0] = addDial("freezePitch", "PITCH", "Transpose captured audio, set the micro-loop pitch or tune shaker brightness.");
+    freezeDials[1] = addDial("freezeSize", "SIZE", "Length of overlapping grains or decay of shaker collisions.");
+    freezeDials[2] = addDial("freezePosition", "POSITION", "Scan from the newest to the oldest captured audio.");
+    freezeDials[3] = addDial("freezeDensity", "DENSITY", "Number of overlapping grains or rate of shaker collisions.");
+    freezeDials[4] = addDial("freezeSmooth", "SMOOTH", "Smooth grain windows, micro-loop seams or shaker tone.");
+    freezeDials[5] = addDial("freezeDrift", "DRIFT", "Vary grain or loop capture positions, or stereo shaker randomness.");
+    freezeDials[6] = addDial("freezeCapture", "CAPTURE", "Length of recent audio available for grain or micro-loop capture.");
+    freezeDials[7] = addDial("freezeBlend", "BLEND", "Mix the generated sound with this module's input.");
+    freezeDials[0]->slider.setCentreDetent(0.0, 0.5);
+    freezeDials[8] = addDial("freezeFormant", "FORMANT", "Change the source span within each pitched micro-loop without changing its fundamental.");
+    freezeDials[9] = addDial("freezeAttack", "ATTACK", "Micro-loop note fade-in or shaker envelope response.");
+    freezeDials[10] = addDial("freezeRelease", "RELEASE", "Micro-loop note fade-out or shaker envelope decay.");
+    freezeDials[11] = addDial("freezeGlide", "GLIDE", "Smooth pitch transitions between overlapping Micro-loop MIDI notes in Mono or Legato.");
+    freezeDials[8]->slider.setCentreDetent(0.0, 0.2);
+    freezeDials[3]->slider.textFromValueFunction = [this](double value)
+    {
+        return juce::String(juce::roundToInt(value)) + (freezeAlgorithmButtons[2].getToggleState() ? "" : " gr");
+    };
+    constexpr std::array<double, 12> freezeDefaults {{ 0.0, 100.0, 0.0, 2.0, 100.0, 0.0, 2000.0, 100.0, 0.0, 15.0, 15.0, 0.0 }};
+    for (std::size_t i = 0; i < freezeDials.size(); ++i)
+    {
+        auto* dial = freezeDials[i];
+        dial->slider.setDoubleClickReturnValue(true, freezeDefaults[i]);
+        dial->slider.getProperties().set("compactHarmonyReadout", true);
+        dial->slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 70, 13);
+        dial->label.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
+    }
+    const auto configureFreezeRadio = [&](juce::Label& label, auto& buttons,
+                                          std::unique_ptr<juce::ParameterAttachment>& attachment,
+                                          const char* id, const char* caption,
+                                          const char* help, const auto& names)
+    {
+        configureModuleLabel(label, 10.5f, knobLabelColour, true);
+        label.setText(caption, juce::dontSendNotification);
+        label.setName(caption);
+        label.setTooltip(help);
+        label.setInterceptsMouseClicks(true, false);
+        for (std::size_t i = 0; i < buttons.size(); ++i)
+        {
+            auto& button = buttons[i];
+            button.getProperties().set("midiLearnId", id);
+            button.setButtonText(juce::String(names[i]).toUpperCase());
+            button.setName(caption);
+            button.setTooltip(help);
+            button.setClickingTogglesState(false);
+            button.setColour(juce::ToggleButton::textColourId, knobLabelColour);
+            button.getProperties().set("sequencerLabelStyle", true);
+            button.getProperties().set("harmonyRadioStyle", true);
+            button.getProperties().set("fixedLedCentreX", 9.0f);
+            button.getProperties().set("activeColour", linkLedColour.toString());
+            button.onClick = [attachmentPtr = &attachment, i]
+            {
+                if (*attachmentPtr != nullptr)
+                    (*attachmentPtr)->setValueAsCompleteGesture(static_cast<float>(i));
+            };
+            content.addAndMakeVisible(button);
+        }
+        if (auto* parameter = processor.parameters.getParameter(id))
+        {
+            attachment = std::make_unique<juce::ParameterAttachment>(*parameter, [buttonsPtr = &buttons](float value)
+            {
+                const int choice = juce::jlimit(0, static_cast<int>(buttonsPtr->size()) - 1, juce::roundToInt(value));
+                for (std::size_t i = 0; i < buttonsPtr->size(); ++i)
+                    (*buttonsPtr)[i].setToggleState(static_cast<int>(i) == choice, juce::dontSendNotification);
+            });
+            attachment->sendInitialUpdate();
+        }
+    };
+    static_assert(std::tuple_size_v<decltype(pitchAlgorithmButtons)> == transform::pitch::algorithmNames.size());
+    configureFreezeRadio(pitchAlgorithmLabel, pitchAlgorithmButtons, pitchAlgorithmAttachment,
+                         "pitchAlgorithm", "ALGORITHM", "Choose Chords, Vocal, Granular, Bass, Beats, Textures or alternating pitch-aligned grains.",
+                         transform::pitch::algorithmNames);
+    configureFreezeRadio(freqModeLabel, freqModeButtons, freqModeAttachment,
+                         "freqMode", "SIDEBAND", "Upper or lower shift, ring modulation, or opposite stereo shifts.", transform::freq::modeNames);
+    configureFreezeRadio(morphModeLabel, morphModeButtons, morphModeAttachment,
+                         "morphMode", "MODE", "Additive harmonics, reed-like odd harmonics, or metallic inharmonic partials.", transform::morph::modeNames);
+    configureFreezeRadio(freezeAlgorithmLabel, freezeAlgorithmButtons, freezeAlgorithmAttachment,
+                         "freezeAlgorithm", "ALGORITHM", "Granular time capture, pitched micro-loop synthesis or rhythm-driven shaker percussion.",
+                         transform::freeze::algorithmNames);
+    configureFreezeRadio(freezeVoiceModeLabel, freezeVoiceModeButtons, freezeVoiceModeAttachment,
+                         "freezeVoiceMode", "VOICES", "Poly: up to eight voices; Mono: recapture each note; Legato: retain capture across overlapping notes.",
+                         transform::freeze::voiceModeNames);
+    configureFreezeRadio(freezeModeLabel, freezeModeButtons, freezeModeAttachment,
+                         "freezeMode", "MODE", "Live: rolling capture; Hold: sustained capture; MIDI: note-triggered playback.",
+                         transform::freeze::modeNames);
+    configureFreezeRadio(freezeDirectionLabel, freezeDirectionButtons, freezeDirectionAttachment,
+                         "freezeDirection", "DIRECTION", "Play grains or micro-loops forwards or backwards.",
+                         transform::freeze::directionNames);
+    morphDials[0] = addDial("morphHarmonics", "HARMONICS", "Amount of harmonics above the tracked fundamental.");
+    morphDials[1] = addDial("morphTimbre", "TIMBRE", "Blend even harmonics into odd harmonics.");
+    morphDials[2] = addDial("morphSub", "SUB", "Add a synthetic layer one octave below the tracked pitch.");
+    morphDials[3] = addDial("morphResponse", "RESPONSE", "Envelope release time for the resynthesised signal.");
+    morphDials[4] = addDial("morphDensity", "DENSITY", "Number of partials in the resynthesised sound.");
+    morphDials[5] = addDial("morphSmear", "SMEAR", "Spread upper partials into nearby frequencies.");
+    morphDials[6] = addDial("morphModRate", "MOD RATE", "Speed of timbre modulation.");
+    morphDials[7] = addDial("morphModDepth", "MOD DEPTH", "Depth of timbre modulation.");
+    morphDials[8] = addDial("morphBlend", "BLEND", "Mix resynthesised audio with this module input.");
+    constexpr std::array<double, 9> morphDefaults {{ 50.0, 50.0, 0.0, 30.0, 6.0, 0.0, 1.0, 0.0, 0.0 }};
+    for (std::size_t i = 0; i < morphDials.size(); ++i)
+        morphDials[i]->slider.setDoubleClickReturnValue(true, morphDefaults[i]);
+    vocoderDials[0] = addDial("vocoderAttack", "ATTACK", "How quickly the carrier follows the modulator band levels.");
+    vocoderDials[1] = addDial("vocoderRelease", "RELEASE", "How slowly the modulator band levels fall.");
+    vocoderDials[2] = addDial("vocoderFormant", "FORMANT", "Move the modulator spectral envelope up or down.");
+    vocoderDials[3] = addDial("vocoderWidth", "WIDTH", "Stereo width of the vocoded output.");
+    vocoderDials[4] = addDial("vocoderNoise", "NOISE", "Add high-frequency noise following the sibilant bands.");
+    vocoderDials[5] = addDial("vocoderBandwidth", "BANDWIDTH", "Adjust the width of each analysis and carrier filter band.");
+    vocoderDials[6] = addDial("vocoderDetune", "DETUNE", "Separate internal synth oscillator pitches by up to 100 cents.");
+    vocoderDials[7] = addDial("vocoderUnvoiced", "UNVOICED", "Preserve consonants and speech detail from the incoming voice.");
+    vocoderDials[8] = addDial("vocoderBlend", "BLEND", "Mix vocoded audio with this module input.");
+    vocoderDials[2]->slider.setCentreDetent(0.0, 0.2);
+    vocoderDials[9] = addDial("vocoderShift", "SHIFT", "Retune the analysis and carrier filter bank together; upper bands are limited by sample rate.");
+    vocoderDials[10] = addDial("vocoderContour", "CONTOUR", "Tilt the relative band levels from dark to bright around a flat centre.");
+    vocoderDials[11] = addDial("vocoderCompand", "COMPAND", "Reduce modulator dynamics and lift quieter speech before analysis.");
+    vocoderDials[12] = addDial("vocoderModIn", "MOD IN", "Adjust the input level of the modulator before analysis.");
+    vocoderDials[13] = addDial("vocoderCarIn", "CAR IN", "Adjust the input level of the carrier before filtering.");
+    vocoderDials[14] = addDial("vocoderHarmonic", "HARMONIC", "Add nonlinear harmonic enrichment to the carrier.");
+    vocoderDials[15] = addDial("vocoderSub", "SUB", "Add a pulse oscillator one octave below the internal MIDI carrier.");
+    constexpr std::array<double, 16> vocoderDefaults {{ 5.0, 45.0, 0.0, 100.0, 0.0, 100.0, 0.0, 65.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }};
+    const auto compactVocoderDial = [](Dial* dial)
+    {
+        dial->slider.getProperties().set("compactHarmonyReadout", true);
+        dial->slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 70, 13);
+        dial->label.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
+    };
+    for (std::size_t i = 0; i < vocoderDials.size(); ++i)
+    {
+        compactVocoderDial(vocoderDials[i]);
+        vocoderDials[i]->slider.setDoubleClickReturnValue(true, vocoderDefaults[i]);
+    }
+    for (int i : {9, 10, 12, 13}) vocoderDials[static_cast<std::size_t>(i)]->slider.setCentreDetent(0.0, 0.2);
+    configureFreezeRadio(vocoderCarrierLabel, vocoderCarrierButtons, vocoderCarrierAttachment,
+                         "vocoderCarrier", "CARRIER", "MIDI saw or pulse, noise, or the external sidechain.", transform::vocoder::carrierNames);
+    vocoderBandsDial = addDial("vocoderBands", "BANDS", "Choose eight to forty-eight filter bands.");
+    vocoderBandsDial->slider.getProperties().set("compactHarmonyReadout", true);
+    vocoderBandsDial->slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 70, 13);
+    vocoderBandsDial->label.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
+    vocoderBandsDial->slider.textFromValueFunction = [](double value)
+    {
+        return juce::String(transform::vocoder::bandCounts[static_cast<std::size_t>(juce::jlimit(0, 5, juce::roundToInt(value)))]);
+    };
+    vocoderBandsDial->slider.valueFromTextFunction = [](const juce::String& text)
+    {
+        const int value = text.getIntValue();
+        int closest = 0;
+        for (int i = 1; i < 6; ++i)
+            if (std::abs(transform::vocoder::bandCounts[static_cast<std::size_t>(i)] - value) < std::abs(transform::vocoder::bandCounts[static_cast<std::size_t>(closest)] - value)) closest = i;
+        return static_cast<double>(closest);
+    };
+    vocoderBandsDial->slider.setDoubleClickReturnValue(true, 3.0);
+    vocoderBandsDial->slider.updateText();
+    channelDials[0] = addDial("channelGate", "GATE", "Attenuate audio below this threshold. Minimum disables the noise gate.");
+    channelDials[0]->slider.setName("NOISE GATE");
+    channelDials[0]->label.setName("NOISE GATE");
+    channelDials[0]->slider.setDoubleClickReturnValue(true, -80.0);
+    channelDials[1] = addDial("channelComp", "COMP", "Increase dynamic compression and automatic makeup gain.");
+    channelDials[1]->slider.setDoubleClickReturnValue(true, 0.0);
+    channelDials[2] = addDial("channelLowCut", "LOW CUT", "Remove low-frequency rumble. Zero disables the filter.");
+    channelDials[2]->slider.setDoubleClickReturnValue(true, 0.0);
+    channelDials[3] = addDial("channelLow", "LOW", "Boost or cut the low-frequency band.");
+    channelDials[3]->slider.setDoubleClickReturnValue(true, 0.0);
+    channelDials[4] = addDial("channelMid", "MID", "Boost or cut the mid-frequency band.");
+    channelDials[4]->slider.setDoubleClickReturnValue(true, 0.0);
+    channelDials[5] = addDial("channelHigh", "HIGH", "Boost or cut the high-frequency band.");
+    channelDials[5]->slider.setDoubleClickReturnValue(true, 0.0);
+    channelDials[6] = addDial("channelPresence", "PRESENCE", "Boost or cut the upper-mid presence band.");
+    channelDials[6]->slider.setDoubleClickReturnValue(true, 0.0);
+    for (std::size_t i = 3; i < 7; ++i)
+        channelDials[i]->slider.setCentreDetent(0.0, 0.2);
+    channelDials[7] = addDial("channelThreshold", "THRESH", "Level above which the compressor reduces gain.");
+    channelDials[8] = addDial("channelRatio", "RATIO", "Compression ratio above the threshold.");
+    channelDials[9] = addDial("channelAttack", "ATTACK", "How quickly compressor gain reduction increases.");
+    channelDials[10] = addDial("channelRelease", "RELEASE", "How quickly compressor gain returns.");
+    channelDials[11] = addDial("channelSaturation", "SAT", "Add soft saturation after dynamics and EQ.");
+    constexpr std::array<double, 5> channelDefaults {{ -42.0, 8.0, 3.0, 100.0, 0.0 }};
+    for (std::size_t i = 0; i < channelDefaults.size(); ++i)
+        channelDials[7 + i]->slider.setDoubleClickReturnValue(true, channelDefaults[i]);
+    channelDials[8]->slider.textFromValueFunction = [](double value) { return juce::String(value, 1) + ":1"; };
+    channelDials[8]->slider.updateText();
+    channelMeter.setInterceptsMouseClicks(false, false);
+    content.addAndMakeVisible(channelMeter);
+    deEssDials[0] = addDial("deEssFrequency", "FREQ", "Centre frequency of the sibilance detection band.");
+    deEssDials[1] = addDial("deEssThreshold", "THRESHOLD", "Band level above which gain reduction begins.");
+    deEssDials[2] = addDial("deEssRange", "RANGE", "Maximum attenuation of detected sibilance.");
+    deEssDials[3] = addDial("deEssAttack", "ATTACK", "How quickly gain reduction responds to sibilance.");
+    deEssDials[4] = addDial("deEssRelease", "RELEASE", "How quickly gain returns after sibilance.");
+    deEssDials[5] = addDial("deEssBandwidth", "BANDWIDTH", "Adjust the width of the sibilance detection band.");
+    deEssDials[6] = addDial("deEssAdaptive", "ADAPTIVE", "Raise the threshold relative to strong vocal body content.");
+    constexpr std::array<double, 7> deEssDefaults {{ 6500.0, -24.0, 0.0, 2.0, 80.0, 100.0, 0.0 }};
+    for (std::size_t i = 0; i < deEssDials.size(); ++i)
+        deEssDials[i]->slider.setDoubleClickReturnValue(true, deEssDefaults[i]);
+    configureFreezeRadio(deEssModeLabel, deEssModeButtons, deEssModeAttachment, "deEssMode", "MODE", "Reduce the selected band or the entire signal.", transform::deess::modeNames);
+    configureFreezeRadio(deEssMonitorLabel, deEssMonitorButtons, deEssMonitorAttachment, "deEssMonitor", "MONITOR", "Listen to processed audio or only the removed signal.", transform::deess::monitorNames);
+    deEssMeter.setInterceptsMouseClicks(false, false);
+    content.addAndMakeVisible(deEssMeter);
+
+    tuneKeyDial = addDial("tuneKey", "KEY", "Root note for the correction scale.");
+    tuneKeyDial->slider.textFromValueFunction = [](double value)
+    {
+        return juce::String(transform::tune::keyNames[static_cast<std::size_t>(juce::jlimit(0, 11, juce::roundToInt(value)))]);
+    };
+    tuneKeyDial->slider.valueFromTextFunction = [](const juce::String& text)
+    {
+        for (std::size_t i = 0; i < transform::tune::keyNames.size(); ++i)
+            if (text.trim().equalsIgnoreCase(transform::tune::keyNames[i])) return static_cast<double>(i);
+        return 0.0;
+    };
+    tuneKeyDial->slider.setDoubleClickReturnValue(true, 0.0);
+    tuneKeyDial->slider.updateText();
+    configureTuneChoice(tuneScaleLabel, tuneScaleBox, "SCALE", "Allowed target notes. Custom uses the note buttons; MIDI uses held notes.", transform::tune::scaleNames);
+    tuneScaleBox.getProperties().set("midiLearnId", "tuneScale");
+    tuneScaleLabel.setJustificationType(juce::Justification::centredRight);
+    tuneScaleAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(processor.parameters, "tuneScale", tuneScaleBox);
+    tuneAmountDial = addDial("tuneAmount", "AMOUNT", "Correction strength. Zero leaves the audio unchanged.");
+    tuneAmountDial->slider.setDoubleClickReturnValue(true, 0.0);
+    tuneSpeedDial = addDial("tuneSpeed", "SPEED", "Correction response time. Zero is fastest; larger values glide.");
+    tuneSpeedDial->slider.setDoubleClickReturnValue(true, 40.0);
+    tuneToleranceDial = addDial("tuneTolerance", "TOLERANCE", "Leave pitch deviations within this many cents uncorrected.");
+    tuneVibratoDial = addDial("tuneVibrato", "VIBRATO", "Preserve fast natural pitch variation while correcting slower drift.");
+    tuneReferenceDial = addDial("tuneReference", "REFERENCE", "Frequency of the A4 tuning reference.");
+    tuneReferenceDial->slider.setDoubleClickReturnValue(true, 440.0);
+    for (std::size_t i = 0; i < tuneCustomButtons.size(); ++i)
+    {
+        auto& note = tuneCustomButtons[i];
+        note.getProperties().set("midiLearnId", transform::tune::customIds[i]);
+        note.setButtonText(transform::tune::keyNames[i]);
+        note.setName(transform::tune::keyNames[i]);
+        note.setTooltip("Include this pitch class in the custom correction scale.");
+        note.getProperties().set("moduleTabStyle", true);
+        note.getProperties().set("customTuneNote", true);
+        note.setClickingTogglesState(true);
+        content.addAndMakeVisible(note);
+        tuneCustomAttachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+            processor.parameters, transform::tune::customIds[i], note);
+    }
+    selectModule(processor.getEditorModule());
 
     const auto trackLockedMix = [this](Dial& dial)
     {
@@ -4603,7 +4664,7 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
 
     bypassButton.getProperties().set("midiLearnId", "bypass");
     bypassButton.setName("Power");
-    bypassButton.setTooltip("Switch Dynamis processing on or off");
+    bypassButton.setTooltip("Switch Transform processing on or off");
     bypassButton.getProperties().set("ledOnly", true);
     bypassButton.getProperties().set("ledDiameter", 24.0f);
     bypassButton.getProperties().set(
@@ -4643,6 +4704,26 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
         setPresetBrowserOpen(presetBrowserButton.getToggleState());
     };
     content.addAndMakeVisible(presetBrowserButton);
+    componentThemeEditor = std::make_unique<templateTheme::ComponentThemeEditor>(*this,
+        processor.componentPalette(), processor.componentThemeFile(), processor.componentThemeSettings(),
+        [this] { processor.componentThemeChanged(); refreshComponentTheme(); },
+        [this](const juce::String& message) { information.setText(message, juce::dontSendNotification); },
+        [this](bool visible) { componentThemeButton.setToggleState(visible, juce::dontSendNotification); });
+    componentThemeButton.setName("Theme Editor");
+    componentThemeButton.setTooltip("Customise and share the component colour palette");
+    componentThemeButton.setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    componentThemeButton.getProperties().set("themeGearIcon", true);
+    componentThemeButton.getProperties().set("yellowActive", true);
+    componentThemeButton.getProperties().set("activeColour", presetAccentColour.toString());
+    componentThemeButton.setClickingTogglesState(false);
+    componentThemeButton.onClick = [this] {
+        componentThemeEditor->setZoomScale(juce::jmin(static_cast<float>(getWidth()) / designWidth,
+            static_cast<float>(getHeight()) / activeDesignHeight()));
+        componentThemeEditor->show(!componentThemeEditor->isVisible());
+    };
+    content.addAndMakeVisible(componentThemeButton);
+
+
 
     const auto configurePresetStepButton = [this](
         juce::ToggleButton& button, int direction,
@@ -4732,7 +4813,7 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
     presetSaveAsButton.onClick = [this] { showPresetSaveAs(); };
     presetOpenFolderButton.onClick = [this]
     {
-        const auto root = DynamisAudioProcessor::getPresetsDirectory();
+        const auto root = TransformAudioProcessor::getPresetsDirectory();
         auto folder = selectedPresetFolder;
         if (! folder.isDirectory()
             || (folder != root && ! folder.isAChildOf(root)))
@@ -4748,6 +4829,7 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
     midiLearnButton.setClickingTogglesState(true);
     midiLearnButton.getProperties().set("midiLearnIcon", true);
     midiLearnButton.getProperties().set("yellowActive", true);
+    midiLearnButton.getProperties().set("activeColour", presetAccentColour.toString());
     midiLearnButton.onClick = [this] { setMidiLearnOpen(midiLearnButton.getToggleState()); };
     content.addAndMakeVisible(midiLearnButton);
 
@@ -4757,13 +4839,13 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
     randomButton.getProperties().set(
         "activeColour", knobIndicatorColour.toString());
     randomButton.setTooltip(
-        "Randomise threshold, ratio, knee, attack and release. Other parameters stay unchanged.");
-    randomButton.onClick = [this] { randomiseEffectParameters(); };
+        "Generate new settings for the selected module's applicable knobs, without changing its power or modes.");
+    randomButton.onClick = [this] { randomiseSelectedModule(); };
     content.addAndMakeVisible(randomButton);
 
     information.setText(
         juce::String(JucePlugin_Name).toUpperCase() + " "
-            + JucePlugin_VersionString + " | Compressor, expander, multiband and limiter",
+            + JucePlugin_VersionString + " | TUNE and PITCH available",
         juce::dontSendNotification);
     information.setColour(juce::Label::textColourId,
                           juce::Colours::lightgrey);
@@ -4772,7 +4854,7 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
     information.setMinimumHorizontalScale(0.82f);
     content.addAndMakeVisible(information);
 
-    for (int bank = 0; bank < templatefx::sequencer::bankCount; ++bank)
+    for (int bank = 0; bank < transform::sequencer::bankCount; ++bank)
     {
         auto& panel = sequencerPanels[static_cast<size_t>(bank)];
         panel = std::make_unique<SequencerPanel>(
@@ -4838,30 +4920,26 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
     midiLearnOverlay = std::make_unique<MidiLearnOverlay>(*this);
     content.addChildComponent(*midiLearnOverlay);
     midiLearnOverlay->setVisible(false);
-
     updateSequencerTargetHighlights();
     updatePresetNavigationDisplay();
     updatePresetBrowserVisibility();
-    refreshComponentTheme();
     setResizable(true, true);
     updateZoomLimits();
-    const float scale = static_cast<float>(processor.getInstanceZoom()) * 0.01f;
+    const float scale = static_cast<float>(processor.getEditorZoomPercent()) * 0.01f;
     setSize(juce::roundToInt(static_cast<float>(designWidth) * scale),
             juce::roundToInt(static_cast<float>(activeDesignHeight()) * scale));
-    zoomReady = true;
     observedEditorWidth = getWidth();
+    zoomTrackingReady = true;
+    refreshComponentTheme();
+    observedThemeValue = themeDial->slider.getValue();
     saveInterfaceSettings();
     startTimerHz(30);
 }
 
-DynamisAudioProcessorEditor::~DynamisAudioProcessorEditor()
+TransformAudioProcessorEditor::~TransformAudioProcessorEditor()
 {
     closingEditor = true;
     stopTimer();
-    processor.setWaveformMonitoring(false);
-    processor.setSidechainAudition(dynamis::AuditionSource::off);
-    processor.flushComponentTheme();
-    componentThemeEditor.reset();
     juce::PopupMenu::dismissAllActiveMenus();
     presetFileChooser.reset();
     if (presetOverwriteWindow != nullptr)
@@ -4876,7 +4954,11 @@ DynamisAudioProcessorEditor::~DynamisAudioProcessorEditor()
         presetDeleteWindow->setLookAndFeel(nullptr);
         presetDeleteWindow.reset();
     }
+    componentThemeEditor.reset();
+    processor.flushComponentTheme();
     processor.cancelMidiLearn();
+    sequencerPanel = nullptr;
+    for (auto& panel : sequencerPanels) panel.reset();
     midiLearnOverlay.reset();
     saveInterfaceSettings();
     if (presetFolderNameWindow != nullptr)
@@ -4888,14 +4970,10 @@ DynamisAudioProcessorEditor::~DynamisAudioProcessorEditor()
     content.removeMouseListener(this);
     presetFolderTree.setRootItem(nullptr);
     presetFolderRoot.reset();
-    sequencerPanel = nullptr;
-    for (auto& panel : sequencerPanels) panel.reset();
-    logoDrawable.reset();
-    backgroundImage = juce::Image();
     setLookAndFeel(nullptr);
 }
 
-bool DynamisAudioProcessorEditor::keyPressed(const juce::KeyPress& key)
+bool TransformAudioProcessorEditor::keyPressed(const juce::KeyPress& key)
 {
     if (key.getKeyCode() == juce::KeyPress::leftKey)
         return handlePresetCursorKey(-1);
@@ -4904,13 +4982,8 @@ bool DynamisAudioProcessorEditor::keyPressed(const juce::KeyPress& key)
     return juce::AudioProcessorEditor::keyPressed(key);
 }
 
-void DynamisAudioProcessorEditor::mouseDown(const juce::MouseEvent& event)
+void TransformAudioProcessorEditor::mouseDown(const juce::MouseEvent& event)
 {
-    if (event.eventComponent == &logoHitArea && event.mods.isLeftButtonDown())
-    {
-        showZoomMenu();
-        return;
-    }
     if (! presetBrowserOpen || ! event.mods.isPopupMenu())
         return;
     for (auto* component = event.eventComponent; component != nullptr;
@@ -4928,7 +5001,7 @@ void DynamisAudioProcessorEditor::mouseDown(const juce::MouseEvent& event)
     }
 }
 
-void DynamisAudioProcessorEditor::mouseEnter(const juce::MouseEvent& event)
+void TransformAudioProcessorEditor::mouseEnter(const juce::MouseEvent& event)
 {
     const auto isWithin = [](juce::Component* component,
                              const juce::Component& owner)
@@ -4948,39 +5021,15 @@ void DynamisAudioProcessorEditor::mouseEnter(const juce::MouseEvent& event)
                 juce::dontSendNotification);
             return;
         }
-    for (auto* box : { &mbSlopeBox, &mbHighSlopeBox })
-        if (isWithin(event.eventComponent, *box))
-        {
-            information.setText(parameterHelp(box->getName(), box->getTooltip()), juce::dontSendNotification);
-            return;
-        }
-    for (auto* group : { &mbModeBoxes, &mbLinkBoxes })
-        for (auto& box : *group)
-            if (isWithin(event.eventComponent, box))
-            {
-                information.setText(parameterHelp(box.getName(), box.getTooltip()), juce::dontSendNotification);
-                return;
-            }
     if (sequencerPanel != nullptr
         && isWithin(event.eventComponent, *sequencerPanel))
         return;
-    for (auto* component = event.eventComponent;
-         component != nullptr && component != &content;
-         component = component->getParentComponent())
-        if (auto* tooltip = dynamic_cast<juce::TooltipClient*>(component))
-            if (tooltip->getTooltip().isNotEmpty())
-            {
-                auto title = component->getName().trim();
-                if (title.isEmpty())
-                    title = "Control";
-                information.setText(
-                    parameterHelp(title, tooltip->getTooltip()),
-                    juce::dontSendNotification);
-                return;
-            }
+    const auto help = componentHelp(event.eventComponent, content);
+    if (help.isNotEmpty())
+        information.setText(help, juce::dontSendNotification);
 }
 
-DynamisAudioProcessorEditor::Dial* DynamisAudioProcessorEditor::addDial(
+TransformAudioProcessorEditor::Dial* TransformAudioProcessorEditor::addDial(
     const char* id, const char* caption, const char* description,
     bool attachToParameter)
 {
@@ -4988,11 +5037,6 @@ DynamisAudioProcessorEditor::Dial* DynamisAudioProcessorEditor::addDial(
     dial->help = description;
     dial->parameterId = attachToParameter ? juce::String(id)
                                           : juce::String();
-    if (attachToParameter)
-    {
-        dial->slider.getProperties().set("dynamicsReadout", true);
-        dial->label.getProperties().set("dynamicsReadout", true);
-    }
     dial->slider.setSliderStyle(
         juce::Slider::RotaryHorizontalVerticalDrag);
     dial->slider.setTextBoxStyle(
@@ -5012,10 +5056,29 @@ DynamisAudioProcessorEditor::Dial* DynamisAudioProcessorEditor::addDial(
     {
         return pointer->parameterId;
     };
-    dial->slider.setName(caption);
     if (attachToParameter) dial->slider.getProperties().set("midiLearnId", id);
+    // Display captions can be compact; the information strip uses full names.
+    const juce::String shortName(caption);
+    const auto fullName = [&]() -> juce::String
+    {
+        if (shortName == "OUT") return "OUTPUT";
+        if (shortName == "INT") return "INTERVAL";
+        if (shortName == "MOD RATE") return "MODULATION RATE";
+        if (shortName == "MOD DEPTH") return "MODULATION DEPTH";
+        if (shortName == "FB LP") return "FEEDBACK LOW PASS";
+        if (shortName == "MOD IN") return "MODULATOR INPUT";
+        if (shortName == "CAR IN") return "CARRIER INPUT";
+        if (shortName == "COMP") return "COMPRESSION";
+        if (shortName == "THRESH") return "THRESHOLD";
+        if (shortName == "SAT") return "SATURATION";
+        if (shortName == "FREQ") return "FREQUENCY";
+        if (shortName == "HUMAN") return "HUMANISE";
+        if (shortName == "SUB") return "SUB OCTAVE";
+        return shortName;
+    }();
+    dial->slider.setName(fullName);
     dial->slider.setTooltip(description);
-    dial->label.setName(caption);
+    dial->label.setName(fullName);
     dial->label.setTooltip(description);
     dial->label.setJustificationType(juce::Justification::centredTop);
     dial->label.setInterceptsMouseClicks(true, false);
@@ -5025,35 +5088,11 @@ DynamisAudioProcessorEditor::Dial* DynamisAudioProcessorEditor::addDial(
     content.addAndMakeVisible(dial->slider);
     content.addAndMakeVisible(dial->label);
     if (attachToParameter)
+    {
         dial->attachment = std::make_unique<SliderAttachment>(
             processor.parameters, id, dial->slider);
-    if (attachToParameter)
-    {
-        // UI-only offset logarithmic travel. Keep APVTS normalisation,
-        // automation, saved values and sequencer modulation unchanged.
-        const auto key = juce::String(id);
-        double offset = 0.0;
-        if (key.endsWithIgnoreCase("Ratio")) offset = 1.5;
-        else if (key.endsWithIgnoreCase("Attack")) offset = 2.0;
-        else if (key.endsWithIgnoreCase("Release")) offset = 25.0;
-        else if (key == "mbLowCross") offset = 40.0;
-        else if (key == "mbHighCross") offset = 300.0;
-        else if (key == "expHold") offset = 15.0;
-        else if (key == "compScHP") offset = 40.0;
-        else if (key == "compScLP") offset = 350.0;
-        if (offset > 0.0)
-        {
-            const auto original = dial->slider.getNormalisableRange();
-            juce::NormalisableRange<double> travel(original.start, original.end,
-                [offset](double lo, double hi, double proportion)
-                { return dynamis::knobValue(lo, hi, offset, proportion); },
-                [offset](double lo, double hi, double value)
-                { return dynamis::knobPosition(lo, hi, offset, value); },
-                [original](double, double, double value)
-                { return original.snapToLegalValue(value); });
-            travel.interval = original.interval;
-            dial->slider.setNormalisableRange(travel);
-        }
+        // SliderAttachment installs its own formatter; apply units afterwards.
+        // All main-panel numeric parameters use their real (not normalised) values.
         if (auto* parameter = processor.parameters.getParameter(id))
         {
             const double initValue = parameter->convertFrom0to1(parameter->getDefaultValue());
@@ -5061,12 +5100,30 @@ DynamisAudioProcessorEditor::Dial* DynamisAudioProcessorEditor::addDial(
             {
                 pointer->slider.setValue(initValue, juce::sendNotificationSync);
             };
+            const auto unit = parameter->getLabel();
+            if (unit.isNotEmpty())
+            {
+                const auto interval = parameter->getNormalisableRange().interval;
+                const int decimals = interval >= 1.0f ? 0 : (interval > 0.0f && interval < 0.099f ? 2 : 1);
+                const auto suffix = unit == "%" ? unit : " " + unit;
+                dial->slider.setTextValueSuffix({});
+                dial->slider.textFromValueFunction = [decimals, suffix](double value)
+                {
+                    return juce::String(value, decimals) + suffix;
+                };
+                dial->slider.valueFromTextFunction = [](const juce::String& text)
+                {
+                    return text.getDoubleValue();
+                };
+                dial->slider.updateText();
+            }
         }
+    }
+    if (attachToParameter)
         pointer->slider.onSavedStateReset = [this, pointer]
         {
             return restoreDialFromSavedState(*pointer);
         };
-    }
     pointer->slider.onValueChange = [this, pointer]
     {
         information.setText(
@@ -5077,7 +5134,92 @@ DynamisAudioProcessorEditor::Dial* DynamisAudioProcessorEditor::addDial(
     return pointer;
 }
 
-bool DynamisAudioProcessorEditor::restoreDialFromSavedState(Dial& dial)
+void TransformAudioProcessorEditor::randomiseSelectedModule()
+{
+    if (presetBrowserOpen)
+        return;
+
+    // Refresh contextual availability (including the alternate FREQ knobs)
+    // before selecting the visible controls. Never change an operating mode.
+    updateModuleStatus();
+    juce::Random random;
+    int changed = 0;
+    for (const auto& entry : dials)
+    {
+        auto& dial = *entry;
+        if (&dial == mixDial || &dial == outputDial || &dial == themeDial
+            || &dial == browserMixDial || !dial.slider.isVisible()
+            || !dial.slider.isEnabled() || dial.parameterId.isEmpty())
+            continue;
+
+        const auto& id = dial.parameterId;
+        // Keep input gain staging, tuning reference and noise gate intentional.
+        if (id == "vocoderModIn" || id == "vocoderCarIn"
+            || id == "tuneReference" || id == "channelGate")
+            continue;
+
+        bool mutedVoice = false;
+        if (selectedModule == static_cast<int>(transform::modules::Id::harmony))
+            for (std::size_t voice = 0; voice < harmonyDials.size(); ++voice)
+                if (!harmonyVoicePower[voice].getToggleState())
+                    for (const auto* voiceDial : harmonyDials[voice])
+                        if (voiceDial == &dial) mutedVoice = true;
+        if (mutedVoice)
+            continue;
+
+        auto* parameter = processor.parameters.getParameter(id);
+        if (parameter == nullptr)
+            continue;
+
+        // Use the real parameter mapping (including skew and discrete steps).
+        // Moderate the default random range; cap gain-sensitive controls more
+        // tightly. The underlying parameter ranges themselves remain unchanged.
+        float low = 0.10f, high = 0.90f;
+        const auto restrictTo = [&](float minimum, float maximum)
+        {
+            low = parameter->convertTo0to1(minimum);
+            high = parameter->convertTo0to1(maximum);
+        };
+        if (id == "tuneKey" || id == "vocoderBands" || id == "freqDivision")
+        {
+            low = 0.0f;
+            high = 1.0f;
+        }
+        else if (id == "pitchFeedback" || id == "freqFeedback" || id == "grainFeedback")
+            restrictTo(0.0f, 35.0f);
+        else if (id.startsWith("harmony") && id.endsWith("Level"))
+            restrictTo(5.0f, 20.0f);
+        else if (id == "channelLow" || id == "channelMid"
+                 || id == "channelHigh" || id == "channelPresence")
+            restrictTo(-3.0f, 3.0f);
+        else if (id == "vocoderContour" || id == "grainGain")
+            restrictTo(-4.0f, 4.0f);
+        else if (id == "grainMix")
+            restrictTo(-30.0f, 70.0f);
+        else if (id == "deEssRange")
+            restrictTo(0.0f, 12.0f);
+        else if (id.endsWith("Blend"))
+            restrictTo(35.0f, 85.0f);
+
+        const float normalised = low + (high - low) * random.nextFloat();
+        const auto& range = parameter->getNormalisableRange();
+        const float value = parameter->convertTo0to1(
+            range.snapToLegalValue(parameter->convertFrom0to1(normalised)));
+        if (value == parameter->getValue())
+            continue;
+        parameter->beginChangeGesture();
+        parameter->setValueNotifyingHost(value);
+        parameter->endChangeGesture();
+        ++changed;
+    }
+    information.setText(
+        juce::String("RANDOMISE | ")
+            + transform::modules::info[static_cast<std::size_t>(selectedModule)].name
+            + (changed > 0 ? " settings randomised." : " has no changed eligible settings."),
+        juce::dontSendNotification);
+}
+
+bool TransformAudioProcessorEditor::restoreDialFromSavedState(Dial& dial)
 {
     if (dial.parameterId.isEmpty())
         return false;
@@ -5093,13 +5235,18 @@ bool DynamisAudioProcessorEditor::restoreDialFromSavedState(Dial& dial)
     return true;
 }
 
-void DynamisAudioProcessorEditor::refreshComponentTheme()
+juce::Colour TransformAudioProcessorEditor::filterAccent(int filterIndex) const
+{
+    return filterIndex == 1 ? templateTheme::colour(processor.componentPalette(), templateTheme::effectAccent) : filterColourForId(filterIndex, 0);
+}
+
+void TransformAudioProcessorEditor::refreshComponentTheme()
 {
     const auto& palette = processor.componentPalette();
-    observedThemeRevision = processor.componentThemeRevision();
-    if (themeDial != nullptr) themeDial->slider.setValue(palette.themePercent.value_or(50.0), juce::dontSendNotification);
     lookAndFeel.setThemePalette(palette);
     zoomLookAndFeel.setThemePalette(palette);
+    observedThemeRevision = processor.componentThemeRevision();
+    if (themeDial != nullptr) themeDial->slider.setValue(palette.themePercent.value_or(50.0), juce::dontSendNotification);
     for (auto& panel : sequencerPanels) if (panel != nullptr) panel->refreshComponentTheme(palette);
     const auto apply = [&](const auto& self, juce::Component& component) -> void
     {
@@ -5142,42 +5289,372 @@ void DynamisAudioProcessorEditor::refreshComponentTheme()
     repaint();
 }
 
-juce::Colour DynamisAudioProcessorEditor::themeAccent() const
-{
-    return templateTheme::colour(processor.componentPalette(), templateTheme::effectAccent);
-}
-
-juce::Colour DynamisAudioProcessorEditor::colourBarColour() const
+juce::Colour TransformAudioProcessorEditor::colourBarColour() const
 {
     // The bar and target depth dials use the exact rightmost gradient top.
     return templateTheme::colour(processor.componentPalette(), templateTheme::effectTop);
 }
 
-void DynamisAudioProcessorEditor::paintPanelSurround(
+void TransformAudioProcessorEditor::paintPanelSurround(
     juce::Graphics& g, juce::Rectangle<float> area, float globalY) const
 {
-    const float theme = static_cast<float>(processor.componentPalette().themePercent.value_or(50.0));
+    const float theme = themeDial != nullptr
+        ? static_cast<float>(themeDial->slider.getValue()) : 50.0f;
     templateTheme::paintSurround(g,area,globalY,designWidth,expandedDesignHeight,
                                   backgroundImage,theme,processor.componentPalette());
 }
 
-void DynamisAudioProcessorEditor::updateContextSensitiveHelp()
+void TransformAudioProcessorEditor::TunerDisplay::setReading(
+    float hz, bool enabled, bool masterPower, int targetNote, float referenceHz)
 {
+    if (! std::isfinite(hz) || hz <= 0.0f || !enabled || !masterPower)
+    {
+        hz = 0.0f;
+        targetNote = -1;
+    }
+    if (frequency != hz || tuningEnabled != enabled || masterEnabled != masterPower || targetMidi != targetNote || reference != referenceHz)
+    {
+        frequency = hz;
+        reference = referenceHz;
+        targetMidi = targetNote;
+        tuningEnabled = enabled;
+        masterEnabled = masterPower;
+        repaint();
+    }
+}
+
+void TransformAudioProcessorEditor::TunerDisplay::paint(juce::Graphics& g)
+{
+    g.addTransform(juce::AffineTransform::scale(static_cast<float>(getWidth()) / 374.0f, static_cast<float>(getHeight()) / 122.0f));
+    const bool valid = frequency > 0.0f;
+    const auto reading = transform::tune::noteForFrequency(frequency, reference);
+    const float cents = reading.cents;
+    const auto accent = !valid ? templateTheme::ink(*this, knobLabelColour)
+        : (std::abs(cents) <= 3.0f ? templateTheme::ink(*this, powerLedColour) : templateTheme::ink(*this, knobIndicatorColour));
+    const auto font = [&g](float size, bool bold)
+    {
+        g.setFont(juce::Font(juce::FontOptions(size, bold ? juce::Font::bold : juce::Font::plain)));
+    };
+    const auto text = [&g](const juce::String& value, int x, int y, int w, int h)
+    {
+        g.drawFittedText(value, x, y, w, h, juce::Justification::centred, 1);
+    };
+    const auto noteName = [](int midi) -> juce::String
+    {
+        if (midi < 0 || midi > 127) return "--";
+        return juce::String(transform::tune::keyNames[static_cast<size_t>(midi % 12)])
+            + juce::String(midi / 12 - 1);
+    };
+    g.setColour(templateTheme::ink(*this, knobLabelColour));
+    font(10.5f, true);
+    text("INPUT NOTE", 0, 1, 110, 15);
+    text("FREQUENCY", 112, 1, 150, 15);
+    text("TARGET NOTE", 264, 1, 110, 15);
+    g.setColour(accent);
+    font(25.0f, true);
+    text(valid ? noteName(reading.midi) : "--", 0, 16, 110, 31);
+    font(18.0f, true);
+    text(valid ? juce::String(frequency, 1) + " Hz" : "-- Hz", 112, 16, 150, 31);
+    g.setColour(templateTheme::ink(*this, knobIndicatorColour));
+    font(25.0f, true);
+    text(valid ? noteName(targetMidi) : "--", 264, 16, 110, 31);
+    const float left = 25.0f, right = 349.0f;
+    const float centre = (left + right) * 0.5f;
+    g.setColour(templateTheme::ink(*this, knobTrackColour));
+    g.fillRoundedRectangle(left, 64.0f, right - left, 4.0f, 2.0f);
+    for (int tick = -50; tick <= 50; tick += 5)
+    {
+        const float x = centre + static_cast<float>(tick) * (right - left) / 100.0f;
+        const bool major = tick % 10 == 0;
+        g.setColour(tick == 0 ? templateTheme::ink(*this, powerLedColour) : templateTheme::ink(*this, knobLabelColour).withAlpha(major ? 0.7f : 0.35f));
+        g.drawVerticalLine(juce::roundToInt(x), major ? 58.0f : 62.0f, 74.0f);
+    }
+    if (valid)
+    {
+        const float x = centre + juce::jlimit(-50.0f, 50.0f, cents) * (right - left) / 100.0f;
+        juce::Path marker;
+        marker.addTriangle(x - 5.0f, 49.0f, x + 5.0f, 49.0f, x, 58.0f);
+        g.setColour(accent);
+        g.fillPath(marker);
+        g.drawLine(x, 58.0f, x, 76.0f, 2.0f);
+    }
+    g.setColour(templateTheme::ink(*this, knobLabelColour));
+    font(10.0f, false);
+    text("-50", 2, 77, 46, 15);
+    text("0", 164, 77, 46, 15);
+    text("+50", 326, 77, 46, 15);
+    g.setColour(accent);
+    font(13.0f, true);
+    const juce::String deviation = valid ? (cents > 0.0f ? juce::String("+") : juce::String())
+        + juce::String(cents, 1) + " cents" : juce::String("-- cents");
+    text(deviation, 0, 91, 374, 16);
+    g.setColour(templateTheme::ink(*this, knobValueColour));
+    font(10.0f, false);
+    text("A4 = " + juce::String(reference, 1) + " Hz", 0, 108, 374, 14);
+}
+
+void TransformAudioProcessorEditor::updateModuleEditorVisibility()
+{
+    const bool isTune = selectedModule == static_cast<int>(transform::modules::Id::tune);
+    const bool isPitch = selectedModule == static_cast<int>(transform::modules::Id::pitch);
+    const bool isHarmony = selectedModule == static_cast<int>(transform::modules::Id::harmony);
+    const bool isFreq = selectedModule == static_cast<int>(transform::modules::Id::freq);
+    const bool isFreeze = selectedModule == static_cast<int>(transform::modules::Id::freeze);
+    const bool isGrain = selectedModule == static_cast<int>(transform::modules::Id::grain);
+    grainDisplay.setVisible(!presetBrowserOpen && isGrain);
+    const bool showGrain = !presetBrowserOpen && isGrain;
+    grainSyncButton.setVisible(showGrain);
+    grainSyncLabel.setVisible(showGrain);
+    for (std::size_t i = 0; i < grainDials.size(); ++i)
+        if (auto* dial = grainDials[i])
+        {
+            const bool visible = showGrain && (i != 1 || !grainSyncButton.getToggleState())
+                && (i != 20 || grainSyncButton.getToggleState());
+            dial->label.setVisible(visible);
+            dial->slider.setVisible(visible);
+        }
+    const bool isMorph = selectedModule == static_cast<int>(transform::modules::Id::morph);
+    const bool isVocoder = selectedModule == static_cast<int>(transform::modules::Id::vocoder);
+    const bool isDeEss = selectedModule == static_cast<int>(transform::modules::Id::deEss);
+    const bool isChannel = selectedModule == static_cast<int>(transform::modules::Id::channel);
+    for (auto* dial : channelDials)
+        if (dial != nullptr)
+        {
+            dial->label.setVisible(!presetBrowserOpen && isChannel);
+            dial->slider.setVisible(!presetBrowserOpen && isChannel);
+        }
+    channelMeter.setVisible(!presetBrowserOpen && isChannel);
+    pitchAlgorithmLabel.setVisible(!presetBrowserOpen && isPitch);
+    for (auto& button : pitchAlgorithmButtons) button.setVisible(!presetBrowserOpen && isPitch);
+    deEssModeLabel.setVisible(!presetBrowserOpen && isDeEss);
+    for (auto& button : deEssModeButtons) button.setVisible(!presetBrowserOpen && isDeEss);
+    deEssMonitorLabel.setVisible(!presetBrowserOpen && isDeEss);
+    for (auto& button : deEssMonitorButtons) button.setVisible(!presetBrowserOpen && isDeEss);
+    deEssMeter.setVisible(!presetBrowserOpen && isDeEss);
+    for (auto* dial : deEssDials)
+        if (dial != nullptr)
+        {
+            dial->label.setVisible(!presetBrowserOpen && isDeEss);
+            dial->slider.setVisible(!presetBrowserOpen && isDeEss);
+        }
+    tunerDisplay.setVisible(!presetBrowserOpen && isTune);
+    freqModeLabel.setVisible(!presetBrowserOpen && isFreq);
+    for (auto& button : freqModeButtons) button.setVisible(!presetBrowserOpen && isFreq);
+    morphModeLabel.setVisible(!presetBrowserOpen && isMorph);
+    for (auto& button : morphModeButtons) button.setVisible(!presetBrowserOpen && isMorph);
+    freqSyncButton.setVisible(!presetBrowserOpen && isFreq);
+    freqRelativeButton.setVisible(!presetBrowserOpen && isFreq);
+    harmonyModeLabel.setVisible(!presetBrowserOpen && isHarmony);
+    for (auto& button : harmonyModeButtons) button.setVisible(!presetBrowserOpen && isHarmony);
+    vocoderCarrierLabel.setVisible(!presetBrowserOpen && isVocoder);
+    for (auto& button : vocoderCarrierButtons) button.setVisible(!presetBrowserOpen && isVocoder);
+    vocoderBandsDial->label.setVisible(!presetBrowserOpen && isVocoder);
+    vocoderBandsDial->slider.setVisible(!presetBrowserOpen && isVocoder);
+    for (auto* dial : vocoderDials)
+        if (dial != nullptr)
+        {
+            dial->label.setVisible(!presetBrowserOpen && isVocoder);
+            dial->slider.setVisible(!presetBrowserOpen && isVocoder);
+        }
+    for (auto* dial : morphDials)
+        if (dial != nullptr)
+        {
+            dial->label.setVisible(!presetBrowserOpen && isMorph);
+            dial->slider.setVisible(!presetBrowserOpen && isMorph);
+        }
+    freezeAlgorithmLabel.setVisible(!presetBrowserOpen && isFreeze);
+    for (auto& button : freezeAlgorithmButtons) button.setVisible(!presetBrowserOpen && isFreeze);
+    const bool showFreezeVoices = !presetBrowserOpen && isFreeze
+        && freezeAlgorithmButtons[1].getToggleState() && freezeModeButtons[2].getToggleState();
+    freezeVoiceModeLabel.setVisible(showFreezeVoices);
+    for (auto& button : freezeVoiceModeButtons) button.setVisible(showFreezeVoices);
+    freezeModeLabel.setVisible(!presetBrowserOpen && isFreeze);
+    for (auto& button : freezeModeButtons) button.setVisible(!presetBrowserOpen && isFreeze);
+    freezeDirectionLabel.setVisible(!presetBrowserOpen && isFreeze);
+    for (auto& button : freezeDirectionButtons) button.setVisible(!presetBrowserOpen && isFreeze);
+    for (auto* dial : freezeDials)
+        if (dial != nullptr)
+        {
+            dial->label.setVisible(!presetBrowserOpen && isFreeze);
+            dial->slider.setVisible(!presetBrowserOpen && isFreeze);
+        }
+    for (auto* dial : freqDials)
+        if (dial != nullptr)
+        {
+            dial->label.setVisible(!presetBrowserOpen && isFreq);
+            dial->slider.setVisible(!presetBrowserOpen && isFreq);
+        }
+    const bool showRelative = !presetBrowserOpen && isFreq && freqRelativeButton.getToggleState();
+    freqRelativeDial->label.setVisible(showRelative);
+    freqRelativeDial->slider.setVisible(showRelative);
+    freqDials[0]->label.setVisible(!presetBrowserOpen && isFreq && !showRelative);
+    freqDials[0]->slider.setVisible(!presetBrowserOpen && isFreq && !showRelative);
+    const bool showSyncDelay = !presetBrowserOpen && isFreq && freqSyncButton.getToggleState();
+    freqDivisionDial->label.setVisible(showSyncDelay);
+    freqDivisionDial->slider.setVisible(showSyncDelay);
+    freqDials[3]->label.setVisible(!presetBrowserOpen && isFreq && !showSyncDelay);
+    freqDials[3]->slider.setVisible(!presetBrowserOpen && isFreq && !showSyncDelay);
+    for (std::size_t i = 0; i < harmonyDials.size(); ++i)
+    {
+        harmonyVoicePower[i].setVisible(!presetBrowserOpen && isHarmony);
+        for (auto* dial : harmonyDials[i])
+            if (dial != nullptr)
+            {
+                dial->label.setVisible(!presetBrowserOpen && isHarmony);
+                dial->slider.setVisible(!presetBrowserOpen && isHarmony);
+            }
+    }
+    for (auto* component : { static_cast<juce::Component*>(&tuneScaleLabel),
+                             static_cast<juce::Component*>(&tuneScaleBox) })
+        component->setVisible(!presetBrowserOpen && isTune);
+    for (auto& note : tuneCustomButtons) note.setVisible(!presetBrowserOpen && isTune);
+    for (auto* dial : { tuneKeyDial, tuneAmountDial, tuneSpeedDial, tuneToleranceDial, tuneVibratoDial, tuneReferenceDial })
+        if (dial != nullptr)
+        {
+            dial->label.setVisible(!presetBrowserOpen && isTune);
+            dial->slider.setVisible(!presetBrowserOpen && isTune);
+        }
+    for (auto* dial : { pitchSemitonesDial, pitchFineDial, pitchFormantDial,
+                       pitchExtraDials[0], pitchExtraDials[1], pitchExtraDials[2], pitchExtraDials[3], pitchExtraDials[4], pitchExtraDials[5] })
+        if (dial != nullptr)
+        {
+            dial->label.setVisible(!presetBrowserOpen && isPitch);
+            dial->slider.setVisible(!presetBrowserOpen && isPitch);
+        }
+}
+
+void TransformAudioProcessorEditor::updateTunerDisplay()
+{
+    const auto revision = processor.getTuneRevision();
+    if (revision != lastTuneRevision)
+    {
+        lastTuneRevision = revision;
+        staleTuneTicks = 0;
+    }
+    else if (staleTuneTicks < 10)
+        ++staleTuneTicks;
+    if (tunerDisplay.isVisible())
+    {
+        const float hz = staleTuneTicks < 10 ? processor.getTuneFrequency() : 0.0f;
+        const int target = processor.getTuneTarget();
+        const bool custom = tuneScaleBox.getSelectedId() == transform::tune::customScale + 1;
+        for (auto& note : tuneCustomButtons) note.setEnabled(custom);
+        const bool useKey = !custom && tuneScaleBox.getSelectedId() != transform::tune::midiScale + 1;
+        tuneKeyDial->slider.setEnabled(useKey);
+        tuneKeyDial->label.setEnabled(useKey);
+        tunerDisplay.setReading(hz,
+            modulePower[transform::modules::index(transform::modules::Id::tune)].getToggleState(),
+            bypassButton.getToggleState(), target, processor.getTuneReference());
+    }
+}
+
+void TransformAudioProcessorEditor::selectModule(int index)
+{
+    selectedModule = juce::jlimit(0, static_cast<int>(transform::modules::count) - 1, index);
+    processor.setEditorModule(selectedModule);
+    for (size_t i = 0; i < moduleTabs.size(); ++i)
+        moduleTabs[i].setToggleState(static_cast<int>(i) == selectedModule,
+                                     juce::dontSendNotification);
+    updateModuleEditorVisibility();
+    updateModuleStatus();
     repaint();
 }
-void DynamisAudioProcessorEditor::setPresetBrowserOpen(bool shouldOpen)
+
+void TransformAudioProcessorEditor::updateModuleStatus()
+{
+    if (selectedModule == static_cast<int>(transform::modules::Id::tune))
+        updateTunerDisplay();
+    if (selectedModule == static_cast<int>(transform::modules::Id::grain))
+    {
+        const bool visible = !presetBrowserOpen;
+        const bool sync = grainSyncButton.getToggleState();
+        grainDials[1]->label.setVisible(visible && !sync);
+        grainDials[1]->slider.setVisible(visible && !sync);
+        grainDials[20]->label.setVisible(visible && sync);
+        grainDials[20]->slider.setVisible(visible && sync);
+    }
+    if (selectedModule == static_cast<int>(transform::modules::Id::freq))
+    {
+        const bool visible = !presetBrowserOpen;
+        const bool relative = freqRelativeButton.getToggleState();
+        freqRelativeDial->label.setVisible(visible && relative);
+        freqRelativeDial->slider.setVisible(visible && relative);
+        freqDials[0]->label.setVisible(visible && !relative);
+        freqDials[0]->slider.setVisible(visible && !relative);
+        const bool sync = freqSyncButton.getToggleState();
+        freqDials[3]->label.setVisible(visible && !sync);
+        freqDials[3]->slider.setVisible(visible && !sync);
+        freqDivisionDial->label.setVisible(visible && sync);
+        freqDivisionDial->slider.setVisible(visible && sync);
+    }
+    if (selectedModule == static_cast<int>(transform::modules::Id::freeze))
+    {
+        const bool micro = freezeAlgorithmButtons[1].getToggleState();
+        const bool shaker = freezeAlgorithmButtons[2].getToggleState();
+        auto& density = freezeDials[3]->slider;
+        if (static_cast<bool>(density.getProperties().getWithDefault("shakerDensity", false)) != shaker)
+        {
+            density.getProperties().set("shakerDensity", shaker);
+            density.updateText();
+        }
+        const bool microMidi = micro && freezeModeButtons[2].getToggleState();
+        const bool mono = !freezeVoiceModeButtons[0].getToggleState();
+        const bool showVoices = !presetBrowserOpen && microMidi;
+        freezeVoiceModeLabel.setVisible(showVoices);
+        freezeVoiceModeLabel.setEnabled(microMidi);
+        for (auto& button : freezeVoiceModeButtons)
+        {
+            button.setVisible(showVoices);
+            button.setEnabled(microMidi);
+        }
+        for (std::size_t i = 0; i < freezeDials.size(); ++i)
+        {
+            const bool use = i == 11 ? microMidi && mono : (i == 8 ? micro : (i >= 9 ? micro || shaker :
+                (i == 1 || i == 3 ? !micro : (i == 2 || i == 6 ? !shaker : true))));
+            freezeDials[i]->label.setEnabled(use);
+            freezeDials[i]->slider.setEnabled(use);
+        }
+        freezeModeLabel.setEnabled(!shaker); freezeDirectionLabel.setEnabled(!shaker);
+        for (auto& button : freezeModeButtons) button.setEnabled(!shaker);
+        for (auto& button : freezeDirectionButtons) button.setEnabled(!shaker);
+    }
+    if (selectedModule == static_cast<int>(transform::modules::Id::vocoder))
+    {
+        const bool synthCarrier = vocoderCarrierButtons[0].getToggleState() || vocoderCarrierButtons[1].getToggleState();
+        for (int i : {6, 15})
+        {
+            vocoderDials[static_cast<std::size_t>(i)]->label.setEnabled(synthCarrier);
+            vocoderDials[static_cast<std::size_t>(i)]->slider.setEnabled(synthCarrier);
+        }
+    }
+    if (selectedModule == static_cast<int>(transform::modules::Id::harmony))
+        for (auto& voice : harmonyDials)
+        {
+            const bool useInterval = !harmonyModeButtons[2].getToggleState();
+            voice[0]->label.setEnabled(useInterval);
+            voice[0]->slider.setEnabled(useInterval);
+        }
+    if (selectedModule == static_cast<int>(transform::modules::Id::pitch))
+    {
+        const bool chords = pitchAlgorithmButtons[transform::pitch::chordsMode].getToggleState();
+        const bool beats = pitchAlgorithmButtons[transform::pitch::beatsMode].getToggleState();
+        pitchExtraDials[0]->label.setEnabled(chords);
+        pitchExtraDials[0]->slider.setEnabled(chords);
+        pitchExtraDials[3]->label.setEnabled(chords || beats);
+        pitchExtraDials[3]->slider.setEnabled(chords || beats);
+        pitchFormantDial->label.setEnabled(chords);
+        pitchFormantDial->slider.setEnabled(chords);
+    }
+}
+
+void TransformAudioProcessorEditor::setPresetBrowserOpen(bool shouldOpen)
 {
     presetBrowserOpen = shouldOpen;
-    if (shouldOpen)
-    {
-        processor.setSidechainAudition(dynamis::AuditionSource::off);
-        cancelFxOrderDrag();
-    }
     presetBrowserButton.setToggleState(shouldOpen,
                                        juce::dontSendNotification);
     if (shouldOpen)
     {
-        const auto root = DynamisAudioProcessor::getPresetsDirectory();
+        const auto root = TransformAudioProcessor::getPresetsDirectory();
         root.createDirectory();
         if (! selectedPresetFolder.isDirectory()
             || (selectedPresetFolder != root
@@ -5185,167 +5662,30 @@ void DynamisAudioProcessorEditor::setPresetBrowserOpen(bool shouldOpen)
             selectedPresetFolder = root;
         rebuildPresetFolderTree();
         information.setText(
-            "PRESET BROWSER | Choose a folder, then click a preset to load it.\nSAVE confirms before overwriting; SAVE AS creates a new preset or copy.",
+            "PRESET BROWSER | Choose a folder, then click a preset to load it.\nSAVE overwrites the current preset; SAVE AS creates a new preset or copy.",
             juce::dontSendNotification);
     }
     updatePresetBrowserVisibility();
 }
 
-int DynamisAudioProcessorEditor::currentFxOrder() const noexcept
-{
-    if (const auto* order = processor.parameters.getRawParameterValue("fxOrder"))
-        return dynamis::validFxOrder(juce::roundToInt(order->load(std::memory_order_relaxed)));
-    return 0;
-}
-
-void DynamisAudioProcessorEditor::layoutFxSelectors()
-{
-    fxOrderShown = currentFxOrder();
-    const auto place = [](juce::ToggleButton& selector, juce::ToggleButton& power, int slot)
-    {
-        const auto bounds = fxSelectorSlot(slot);
-        selector.setBounds(bounds);
-        power.setBounds(bounds.getX() + 3, bounds.getY() + 5, 16, 16);
-    };
-    const auto& order = dynamis::fxOrders[static_cast<size_t>(fxOrderShown)];
-    for (int slot = 0; slot < 3; ++slot)
-        switch (order[static_cast<size_t>(slot)])
-        {
-            case dynamis::FxStage::expander: place(expViewButton, expPowerButton, slot); break;
-            case dynamis::FxStage::compressor: place(compViewButton, compPowerButton, slot); break;
-            case dynamis::FxStage::multiband: place(multibandTabButton, mbPowerButton, slot); break;
-        }
-    place(limViewButton, limPowerButton, 3);
-}
-
-void DynamisAudioProcessorEditor::moveFxOrderDrag(const juce::MouseEvent& event, dynamis::FxStage stage, bool firstMove)
-{
-    if (presetBrowserOpen || !isShowing() || currentFxOrder() != fxOrderShown)
-    {
-        cancelFxOrderDrag();
-        return;
-    }
-    if (firstMove)
-    {
-        cancelFxOrderDrag();
-        fxDragChoice = fxOrderShown;
-        const auto& order = dynamis::fxOrders[static_cast<size_t>(fxDragChoice)];
-        const auto it = std::find(order.begin(), order.end(), stage);
-        if (it == order.end()) return;
-        fxDragFrom = static_cast<int>(std::distance(order.begin(), it));
-        fxDragImage = content.createComponentSnapshot(fxSelectorSlot(fxDragFrom));
-    }
-    if (fxDragFrom < 0 || currentFxOrder() != fxDragChoice) { cancelFxOrderDrag(); return; }
-    fxDragPoint = event.getEventRelativeTo(&content).getPosition();
-    fxDragTo = -1;
-    for (int slot = 0; slot < 3; ++slot)
-        if (fxSelectorSlot(slot).contains(fxDragPoint) && slot != fxDragFrom)
-            fxDragTo = slot;
-    repaint();
-}
-
-void DynamisAudioProcessorEditor::finishFxOrderDrag(const juce::MouseEvent& event)
-{
-    const int from = fxDragFrom, choice = fxDragChoice;
-    const auto point = event.getEventRelativeTo(&content).getPosition();
-    int to = -1;
-    for (int slot = 0; slot < 3; ++slot)
-        if (fxSelectorSlot(slot).contains(point)) to = slot;
-    cancelFxOrderDrag();
-    if (presetBrowserOpen || from < 0 || to < 0 || choice != currentFxOrder()) return;
-    const int next = dynamis::swapFxOrderSlots(choice, from, to);
-    if (next == choice) return;
-    if (auto* parameter = processor.parameters.getParameter("fxOrder"))
-    {
-        parameter->beginChangeGesture();
-        parameter->setValueNotifyingHost(parameter->convertTo0to1(static_cast<float>(next)));
-        parameter->endChangeGesture();
-        layoutFxSelectors();
-        information.setText("FX PROCESSING ORDER | "
-            + juce::String(dynamis::fxOrderNames[static_cast<size_t>(next)])
-            + " > LMTR", juce::dontSendNotification);
-    }
-}
-
-void DynamisAudioProcessorEditor::cancelFxOrderDrag()
-{
-    if (fxDragFrom < 0) return;
-    fxDragChoice = fxDragFrom = fxDragTo = -1;
-    fxDragImage = juce::Image();
-    repaint();
-}
-
-void DynamisAudioProcessorEditor::selectFxView(FxView view)
-{
-    if (fxView != view && processor.getSidechainAudition() != dynamis::AuditionSource::delta)
-        processor.setSidechainAudition(dynamis::AuditionSource::off);
-    fxView = view;
-    processor.setInstanceFxView(view);
-    compViewButton.setToggleState(view == FxView::compressor, juce::dontSendNotification);
-    expViewButton.setToggleState(view == FxView::expander, juce::dontSendNotification);
-    limViewButton.setToggleState(view == FxView::limiter, juce::dontSendNotification);
-    multibandTabButton.setToggleState(view == FxView::multiband, juce::dontSendNotification);
-    updatePresetBrowserVisibility();
-}
-
-void DynamisAudioProcessorEditor::updatePresetBrowserVisibility()
+void TransformAudioProcessorEditor::updatePresetBrowserVisibility()
 {
     for (const auto& dial : dials)
     {
-        const bool shared = dial.get() == themeDial || dial.get() == mixDial || dial.get() == outputDial;
-        const auto& id = dial->parameterId;
-        const bool pageVisible = fxView == FxView::multiband ? id.startsWith("mb")
-            : fxView == FxView::expander ? id.startsWith("exp")
-            : fxView == FxView::limiter ? id.startsWith("lim")
-            : id.startsWith("comp") || id == "threshold" || id == "ratio" || id == "knee" || id == "makeup";
-        const bool visible = dial.get() == browserMixDial ? presetBrowserOpen
-            : !presetBrowserOpen && (shared || pageVisible);
+        const bool visible = dial.get() == themeDial
+            ? ! presetBrowserOpen
+            : (dial.get() == browserMixDial
+                ? presetBrowserOpen : ! presetBrowserOpen);
         dial->slider.setVisible(visible);
         dial->label.setVisible(visible);
     }
-    for (auto* control : std::array<juce::Component*, 8> {
-             &compViewButton, &expViewButton, &limViewButton, &multibandTabButton,
-             &compPowerButton, &expPowerButton, &limPowerButton, &mbPowerButton })
-        control->setVisible(!presetBrowserOpen);
-    const bool mbPage = !presetBrowserOpen && fxView == FxView::multiband;
-    mbSlopeBox.setVisible(mbPage);
-    mbHighSlopeBox.setVisible(mbPage);
-    for (size_t band = 0; band < dynamis::bandCount; ++band)
+
+    for (size_t i = 0; i < moduleTabs.size(); ++i)
     {
-        mbModeBoxes[band].setVisible(mbPage);
-        mbLinkBoxes[band].setVisible(mbPage);
-        mbBandPowerButtons[band].setVisible(mbPage);
-        mbSoloButtons[band].setVisible(mbPage);
-        mbRmsButtons[band].setVisible(mbPage);
-        mbAutoReleaseButtons[band].setVisible(mbPage);
+        moduleTabs[i].setVisible(! presetBrowserOpen);
+        modulePower[i].setVisible(! presetBrowserOpen);
     }
-    const bool expPage = !presetBrowserOpen && fxView == FxView::expander;
-    expGateButton.setVisible(expPage);
-    expExternalButton.setVisible(expPage);
-    expRmsButton.setVisible(expPage);
-    expAutoReleaseButton.setVisible(expPage);
-    expKneeHeading.setVisible(expPage);
-    for (auto& radio : expKneeRadios) radio.setVisible(expPage);
-    limAutoButton.setVisible(!presetBrowserOpen && fxView == FxView::limiter);
-    const bool limPage = !presetBrowserOpen && fxView == FxView::limiter;
-    limLookaheadHeading.setVisible(limPage);
-    limOversamplingHeading.setVisible(limPage);
-    for (auto& radio : limLookaheadRadios) radio.setVisible(limPage);
-    for (auto& radio : limOversamplingRadios) radio.setVisible(limPage);
-    limTruePeakButton.setVisible(!presetBrowserOpen && fxView == FxView::limiter);
-    const bool compPage = !presetBrowserOpen && fxView == FxView::compressor;
-    compRmsButton.setVisible(compPage);
-    compAutoButton.setVisible(compPage);
-    compAutoReleaseButton.setVisible(compPage);
-    compExternalButton.setVisible(compPage);
-    sidechainListenButton.setVisible(compPage || expPage);
-    sidechainListenButton.setName(expPage ? "Sidechain Listen" : "Compressor Sidechain Listen");
-    const auto audition = processor.getSidechainAudition();
-    sidechainListenButton.setToggleState(audition == dynamis::AuditionSource::compressor
-        || audition == dynamis::AuditionSource::expander, juce::dontSendNotification);
-    deltaButton.setVisible(!presetBrowserOpen);
-    deltaButton.setToggleState(audition == dynamis::AuditionSource::delta, juce::dontSendNotification);
-    processor.setWaveformMonitoring(fxView == FxView::limiter && !presetBrowserOpen && isShowing() && selectedFxDisplayActive());
+    updateModuleEditorVisibility();
     information.setVisible(! presetBrowserOpen);
     if (presetBrowserOpen) setMidiLearnOpen(false);
     midiLearnButton.setVisible(!presetBrowserOpen);
@@ -5362,45 +5702,45 @@ void DynamisAudioProcessorEditor::updatePresetBrowserVisibility()
     repaint();
 }
 
-void DynamisAudioProcessorEditor::updateZoomLimits()
+void TransformAudioProcessorEditor::updateZoomLimits()
 {
     const auto height = activeDesignHeight();
-    if (auto* zoomConstrainer = getConstrainer())
-        zoomConstrainer->setFixedAspectRatio(
+    if (auto* editorConstrainer = getConstrainer())
+        editorConstrainer->setFixedAspectRatio(
             static_cast<double>(designWidth) / static_cast<double>(height));
     setResizeLimits(juce::roundToInt(designWidth * 0.75f),
                     juce::roundToInt(height * 0.75f),
                     designWidth * 3, height * 3);
 }
 
-void DynamisAudioProcessorEditor::setZoomPercent(int percent)
+void TransformAudioProcessorEditor::setZoomPercent(int percent)
 {
-    processor.setInstanceZoom(percent);
-    const auto scale = juce::jlimit(75, 300, percent) * 0.01f;
+    processor.setEditorZoomPercent(percent);
+    const auto scale = processor.getEditorZoomPercent() * 0.01f;
     setSize(juce::roundToInt(designWidth * scale),
             juce::roundToInt(activeDesignHeight() * scale));
-    saveInterfaceSettings();
 }
 
-void DynamisAudioProcessorEditor::showZoomMenu()
+void TransformAudioProcessorEditor::showZoomMenu()
 {
-    if (zoomMenuOpen) { juce::PopupMenu::dismissAllActiveMenus(); return; }
+    if (zoomMenuOpen)
+    {
+        // Keep the open flag until the native popup completion callback runs.
+        juce::PopupMenu::dismissAllActiveMenus();
+        return;
+    }
     zoomMenuOpen = true;
     juce::PopupMenu menu;
     menu.setLookAndFeel(&zoomLookAndFeel);
-    const int current = juce::jlimit(
-        75, 300, juce::roundToInt(
-            100.0f * static_cast<float>(getWidth())
-                / static_cast<float>(designWidth)));
-    const auto zoomHeading = "GUI Zoom: " + juce::String(current) + "%";
-    menu.addSectionHeader(zoomHeading);
+    const int current = juce::jlimit(75, 300, juce::roundToInt(100.0f * getWidth() / designWidth));
+    menu.addSectionHeader("GUI Zoom: " + juce::String(current) + "%");
     for (int percent = 75; percent <= 300; percent += 25)
         menu.addItem(percent, juce::String(percent) + "%", true,
                      percent == current);
-    menu.addSeparator();
-    menu.addItem(301, "Set as Default");
 
-    const juce::Component::SafePointer<DynamisAudioProcessorEditor> safeThis(this);
+    menu.addSeparator();
+    menu.addItem(1001, "Set as Default");
+    const juce::Component::SafePointer<TransformAudioProcessorEditor> safeThis(this);
     menu.showMenuAsync(
         juce::PopupMenu::Options()
             .withTargetComponent(&logoHitArea)
@@ -5412,14 +5752,17 @@ void DynamisAudioProcessorEditor::showZoomMenu()
             .withStandardItemHeight(19),
         [safeThis](int result)
         {
-            if (safeThis == nullptr || safeThis->closingEditor) return;
+            if (safeThis == nullptr || safeThis->closingEditor)
+                return;
             safeThis->zoomMenuOpen = false;
-            if (result == 301) safeThis->processor.saveDefaultZoom();
-            else if (result >= 75 && result <= 300) safeThis->setZoomPercent(result);
+            if (result >= 75 && result <= 300)
+                safeThis->setZoomPercent(result);
+            else if (result == 1001)
+                safeThis->saveInterfaceSettings(true);
         });
 }
 
-void DynamisAudioProcessorEditor::setSequencerOpen(bool shouldOpen)
+void TransformAudioProcessorEditor::setSequencerOpen(bool shouldOpen)
 {
     if (sequencerOpen == shouldOpen)
         return;
@@ -5439,7 +5782,7 @@ void DynamisAudioProcessorEditor::setSequencerOpen(bool shouldOpen)
     repaint();
 }
 
-void DynamisAudioProcessorEditor::updateSequencerTargetHighlights()
+void TransformAudioProcessorEditor::updateSequencerTargetHighlights()
 {
     if (sequencerPanel == nullptr)
         return;
@@ -5448,18 +5791,19 @@ void DynamisAudioProcessorEditor::updateSequencerTargetHighlights()
     {
         const auto parameterId = dial->label.parameterIdProvider != nullptr
             ? dial->label.parameterIdProvider() : juce::String();
-        const int bank = processor.assignedSequencerBank(templatefx::sequencer::targetChoiceForParameter(parameterId));
+        const int bank = processor.assignedSequencerBank(transform::sequencer::targetChoiceForParameter(parameterId));
         dial->label.setTargetAppearance(bank >= 0, processor.sequencerColour(bank >= 0 ? bank : 0));
     }
     sequencerPanel->updateTargetHighlights();
 }
 
-void DynamisAudioProcessorEditor::updateAnimatedParameterDisplays()
+void TransformAudioProcessorEditor::updateAnimatedParameterDisplays()
 {
     const bool animate = sequencerPanel != nullptr
                       && sequencerPanel->getAnimate();
     for (const auto& dial : dials)
     {
+        if (!dial->slider.isVisible()) continue;
         const auto parameterId = dial->label.parameterIdProvider != nullptr
             ? dial->label.parameterIdProvider() : juce::String();
         const auto value = animate && parameterId.isNotEmpty()
@@ -5468,17 +5812,13 @@ void DynamisAudioProcessorEditor::updateAnimatedParameterDisplays()
         auto& sliderProperties = dial->slider.getProperties();
         if (value.has_value())
         {
-            const auto* parameter = processor.parameters.getParameter(parameterId);
-            const float guiPosition = parameter != nullptr
-                ? static_cast<float>(dial->slider.getNormalisableRange().convertTo0to1(
-                    parameter->convertFrom0to1(*value))) : *value;
             const bool changed = ! sliderProperties.contains("animatedNormalised")
                 || std::abs(static_cast<float>(
-                       sliderProperties["animatedNormalised"]) - guiPosition)
+                       sliderProperties["animatedNormalised"]) - *value)
                        > 0.000001f;
             if (changed)
             {
-                sliderProperties.set("animatedNormalised", guiPosition);
+                sliderProperties.set("animatedNormalised", *value);
                 dial->slider.repaint();
             }
         }
@@ -5490,25 +5830,10 @@ void DynamisAudioProcessorEditor::updateAnimatedParameterDisplays()
     }
 }
 
-void DynamisAudioProcessorEditor::randomiseEffectParameters()
-{
-    juce::Random random;
-    const auto set = [this](const char* id, float value)
-    { setParameterActualValue(processor.parameters.getParameter(id), value); };
-    set("threshold", -30.0f + 24.0f * random.nextFloat());
-    set("ratio", 2.0f + 6.0f * random.nextFloat());
-    set("knee", 12.0f * random.nextFloat());
-    set("compAttack", 1.0f + 39.0f * random.nextFloat());
-    set("compRelease", 40.0f + 360.0f * random.nextFloat());
-    information.setText(
-        "RANDOMISE | Compressor timing and curve randomised.\nGAIN, MIX, OUT, Power and the complete sequencer remain unchanged.",
-        juce::dontSendNotification);
-}
-
-void DynamisAudioProcessorEditor::loadFavouritePresets()
+void TransformAudioProcessorEditor::loadFavouritePresets()
 {
     favouritePresetPaths.clear();
-    const auto file = DynamisAudioProcessor::getSettingsDirectory()
+    const auto file = TransformAudioProcessor::getSettingsDirectory()
         .getChildFile("Favourites.ini");
     if (! file.existsAsFile())
         return;
@@ -5535,10 +5860,10 @@ void DynamisAudioProcessorEditor::loadFavouritePresets()
     }
 }
 
-void DynamisAudioProcessorEditor::saveFavouritePresets() const
+void TransformAudioProcessorEditor::saveFavouritePresets() const
 {
     const auto settingsDirectory =
-        DynamisAudioProcessor::getSettingsDirectory();
+        TransformAudioProcessor::getSettingsDirectory();
     settingsDirectory.createDirectory();
     juce::String contents("[Favourites]\r\n");
     for (const auto& relativePath : favouritePresetPaths)
@@ -5547,10 +5872,10 @@ void DynamisAudioProcessorEditor::saveFavouritePresets() const
         .replaceWithText(contents, false, false, "\r\n");
 }
 
-bool DynamisAudioProcessorEditor::isPresetFavourite(
+bool TransformAudioProcessorEditor::isPresetFavourite(
     const juce::File& file) const
 {
-    const auto root = DynamisAudioProcessor::getPresetsDirectory();
+    const auto root = TransformAudioProcessor::getPresetsDirectory();
     if (! file.existsAsFile()
         || (file.getParentDirectory() != root
             && ! file.isAChildOf(root)))
@@ -5562,9 +5887,9 @@ bool DynamisAudioProcessorEditor::isPresetFavourite(
 }
 
 juce::Array<juce::File>
-DynamisAudioProcessorEditor::favouritePresetFiles() const
+TransformAudioProcessorEditor::favouritePresetFiles() const
 {
-    const auto root = DynamisAudioProcessor::getPresetsDirectory();
+    const auto root = TransformAudioProcessor::getPresetsDirectory();
     juce::Array<juce::File> files;
     for (const auto& relativePath : favouritePresetPaths)
     {
@@ -5588,12 +5913,12 @@ DynamisAudioProcessorEditor::favouritePresetFiles() const
 }
 
 juce::Array<juce::File>
-DynamisAudioProcessorEditor::navigationPresetFiles() const
+TransformAudioProcessorEditor::navigationPresetFiles() const
 {
     if (favouritesViewSelected)
         return favouritePresetFiles();
 
-    const auto root = DynamisAudioProcessor::getPresetsDirectory();
+    const auto root = TransformAudioProcessor::getPresetsDirectory();
     auto folder = currentPresetFile.existsAsFile()
         ? currentPresetFile.getParentDirectory()
         : selectedPresetFolder;
@@ -5603,10 +5928,10 @@ DynamisAudioProcessorEditor::navigationPresetFiles() const
     return presetFilesInFolder(folder);
 }
 
-void DynamisAudioProcessorEditor::togglePresetFavourite(
+void TransformAudioProcessorEditor::togglePresetFavourite(
     const juce::File& file)
 {
-    const auto root = DynamisAudioProcessor::getPresetsDirectory();
+    const auto root = TransformAudioProcessor::getPresetsDirectory();
     if (! file.existsAsFile()
         || (file.getParentDirectory() != root && ! file.isAChildOf(root)))
         return;
@@ -5622,21 +5947,21 @@ void DynamisAudioProcessorEditor::togglePresetFavourite(
     refreshPresetList();
 }
 
-void DynamisAudioProcessorEditor::copyPreset(const juce::File& file)
+void TransformAudioProcessorEditor::copyPreset(const juce::File& file)
 {
     if (! file.existsAsFile() || ! file.hasFileExtension(presetFileExtension))
         return;
     copiedPresetFile = file;
     information.setText(
         "PRESET COPIED: " + file.getFileNameWithoutExtension()
-            + "\nRight-click a real preset folder and choose Paste preset here, or right-click the preset list and choose Paste.",
+            + "\nRight-click a real preset folder or preset list and choose Paste preset here.",
         juce::dontSendNotification);
 }
 
-void DynamisAudioProcessorEditor::pastePresetIntoFolder(
+void TransformAudioProcessorEditor::pastePresetIntoFolder(
     const juce::File& folder)
 {
-    const auto root = DynamisAudioProcessor::getPresetsDirectory();
+    const auto root = TransformAudioProcessor::getPresetsDirectory();
     if (! copiedPresetFile.existsAsFile() || ! folder.isDirectory()
         || (folder != root && ! folder.isAChildOf(root)))
         return;
@@ -5672,7 +5997,7 @@ void DynamisAudioProcessorEditor::pastePresetIntoFolder(
         juce::dontSendNotification);
 }
 
-void DynamisAudioProcessorEditor::showPresetContextMenu(
+void TransformAudioProcessorEditor::showPresetContextMenu(
     const juce::File& file, juce::Point<int> position)
 {
     juce::PopupMenu menu;
@@ -5689,7 +6014,7 @@ void DynamisAudioProcessorEditor::showPresetContextMenu(
         menu.addItem(3, "Delete");
     }
     const auto safeThis = juce::Component::SafePointer<
-        DynamisAudioProcessorEditor>(this);
+        TransformAudioProcessorEditor>(this);
     const auto destinationFolder = selectedPresetFolder;
     menu.showMenuAsync(
         juce::PopupMenu::Options()
@@ -5709,9 +6034,9 @@ void DynamisAudioProcessorEditor::showPresetContextMenu(
         });
 }
 
-void DynamisAudioProcessorEditor::confirmDeletePreset(const juce::File& file)
+void TransformAudioProcessorEditor::confirmDeletePreset(const juce::File& file)
 {
-    const auto root = DynamisAudioProcessor::getPresetsDirectory();
+    const auto root = TransformAudioProcessor::getPresetsDirectory();
     if (closingEditor || presetDeleteWindow != nullptr
         || presetOverwriteWindow != nullptr
         || ! file.existsAsFile() || ! file.hasFileExtension(presetFileExtension)
@@ -5729,7 +6054,7 @@ void DynamisAudioProcessorEditor::confirmDeletePreset(const juce::File& file)
     presetDeleteWindow->addButton("Delete", 1);
 
     const auto safeThis = juce::Component::SafePointer<
-        DynamisAudioProcessorEditor>(this);
+        TransformAudioProcessorEditor>(this);
     presetDeleteWindow->enterModalState(
         true,
         juce::ModalCallbackFunction::create(
@@ -5745,7 +6070,7 @@ void DynamisAudioProcessorEditor::confirmDeletePreset(const juce::File& file)
                 if (result != 1)
                     return;
 
-                const auto rootDirectory = DynamisAudioProcessor::getPresetsDirectory();
+                const auto rootDirectory = TransformAudioProcessor::getPresetsDirectory();
                 if (! file.existsAsFile() || ! file.hasFileExtension(presetFileExtension)
                     || ! file.isAChildOf(rootDirectory) || ! file.moveToTrash())
                 {
@@ -5781,10 +6106,10 @@ void DynamisAudioProcessorEditor::confirmDeletePreset(const juce::File& file)
         false);
 }
 
-void DynamisAudioProcessorEditor::showCreatePresetFolderDialog(
+void TransformAudioProcessorEditor::showCreatePresetFolderDialog(
     const juce::File& parentFolder)
 {
-    const auto root = DynamisAudioProcessor::getPresetsDirectory();
+    const auto root = TransformAudioProcessor::getPresetsDirectory();
     if (! parentFolder.isDirectory()
         || (parentFolder != root && ! parentFolder.isAChildOf(root)))
         return;
@@ -5806,7 +6131,7 @@ void DynamisAudioProcessorEditor::showCreatePresetFolderDialog(
         juce::KeyPress(juce::KeyPress::escapeKey, 0, 0));
 
     const auto safeThis = juce::Component::SafePointer<
-        DynamisAudioProcessorEditor>(this);
+        TransformAudioProcessorEditor>(this);
     presetFolderNameWindow->enterModalState(
         true,
         juce::ModalCallbackFunction::create(
@@ -5863,10 +6188,10 @@ void DynamisAudioProcessorEditor::showCreatePresetFolderDialog(
         false);
 }
 
-void DynamisAudioProcessorEditor::confirmDeletePresetFolder(
+void TransformAudioProcessorEditor::confirmDeletePresetFolder(
     const juce::File& folder)
 {
-    const auto root = DynamisAudioProcessor::getPresetsDirectory();
+    const auto root = TransformAudioProcessor::getPresetsDirectory();
     if (! folder.isDirectory() || folder == root
         || ! folder.isAChildOf(root))
         return;
@@ -5879,7 +6204,7 @@ void DynamisAudioProcessorEditor::confirmDeletePresetFolder(
         : "Delete the empty folder '" + folder.getFileName()
             + "'?\n\nThis moves it to the system Recycle Bin or Trash.";
     const auto safeThis = juce::Component::SafePointer<
-        DynamisAudioProcessorEditor>(this);
+        TransformAudioProcessorEditor>(this);
     juce::AlertWindow::showOkCancelBox(
         juce::AlertWindow::WarningIcon,
         "Delete Preset Folder", message,
@@ -5908,7 +6233,7 @@ void DynamisAudioProcessorEditor::confirmDeletePresetFolder(
                 }
 
                 const auto rootDirectory =
-                    DynamisAudioProcessor::getPresetsDirectory();
+                    TransformAudioProcessor::getPresetsDirectory();
                 bool favouritesChanged = false;
                 for (int index = editor->favouritePresetPaths.size();
                      --index >= 0;)
@@ -5939,7 +6264,7 @@ void DynamisAudioProcessorEditor::confirmDeletePresetFolder(
             }));
 }
 
-void DynamisAudioProcessorEditor::showPresetFolderContextMenu(
+void TransformAudioProcessorEditor::showPresetFolderContextMenu(
     const juce::File& folder, bool favourites, juce::Point<int> position)
 {
     juce::PopupMenu menu;
@@ -5947,14 +6272,15 @@ void DynamisAudioProcessorEditor::showPresetFolderContextMenu(
     menu.addItem(1, "New folder...");
     menu.addItem(2, "Delete folder...",
                  ! favourites
-                    && folder != DynamisAudioProcessor::getPresetsDirectory()
+                    && folder != TransformAudioProcessor::getPresetsDirectory()
                     && folder.isDirectory());
     menu.addSeparator();
     menu.addItem(3, "Paste preset here",
                  ! favourites && copiedPresetFile.existsAsFile()
                     && folder.isDirectory());
+    lookAndFeel.setPopupBorderColour(filterAccent(1));
     const auto safeThis = juce::Component::SafePointer<
-        DynamisAudioProcessorEditor>(this);
+        TransformAudioProcessorEditor>(this);
     menu.showMenuAsync(
         juce::PopupMenu::Options()
             .withTargetScreenArea({ position.x, position.y, 1, 1 })
@@ -5966,7 +6292,7 @@ void DynamisAudioProcessorEditor::showPresetFolderContextMenu(
                 if (result == 1)
                     editor->showCreatePresetFolderDialog(
                         favourites
-                            ? DynamisAudioProcessor::getPresetsDirectory()
+                            ? TransformAudioProcessor::getPresetsDirectory()
                             : folder);
                 else if (result == 2)
                     editor->confirmDeletePresetFolder(folder);
@@ -5976,9 +6302,9 @@ void DynamisAudioProcessorEditor::showPresetFolderContextMenu(
         });
 }
 
-void DynamisAudioProcessorEditor::rebuildPresetFolderTree()
+void TransformAudioProcessorEditor::rebuildPresetFolderTree()
 {
-    const auto root = DynamisAudioProcessor::getPresetsDirectory();
+    const auto root = TransformAudioProcessor::getPresetsDirectory();
     root.createDirectory();
     presetFolderTree.setRootItem(nullptr);
     presetFolderRoot.reset();
@@ -6020,10 +6346,10 @@ void DynamisAudioProcessorEditor::rebuildPresetFolderTree()
     }
 }
 
-void DynamisAudioProcessorEditor::selectPresetFolder(
+void TransformAudioProcessorEditor::selectPresetFolder(
     const juce::File& folder)
 {
-    const auto root = DynamisAudioProcessor::getPresetsDirectory();
+    const auto root = TransformAudioProcessor::getPresetsDirectory();
     if (! folder.isDirectory()
         || (folder != root && ! folder.isAChildOf(root)))
         return;
@@ -6033,13 +6359,13 @@ void DynamisAudioProcessorEditor::selectPresetFolder(
     refreshPresetList();
 }
 
-void DynamisAudioProcessorEditor::selectFavouritePresets()
+void TransformAudioProcessorEditor::selectFavouritePresets()
 {
     favouritesViewSelected = true;
     refreshPresetList();
 }
 
-void DynamisAudioProcessorEditor::refreshPresetList()
+void TransformAudioProcessorEditor::refreshPresetList()
 {
     visiblePresetFiles = favouritesViewSelected
         ? favouritePresetFiles()
@@ -6061,7 +6387,7 @@ void DynamisAudioProcessorEditor::refreshPresetList()
     updatePresetNavigationDisplay();
 }
 
-void DynamisAudioProcessorEditor::updatePresetNavigationDisplay()
+void TransformAudioProcessorEditor::updatePresetNavigationDisplay()
 {
     const auto files = navigationPresetFiles();
     const bool hasPresets = ! files.isEmpty();
@@ -6082,7 +6408,7 @@ void DynamisAudioProcessorEditor::updatePresetNavigationDisplay()
     }
 }
 
-bool DynamisAudioProcessorEditor::handlePresetCursorKey(int direction)
+bool TransformAudioProcessorEditor::handlePresetCursorKey(int direction)
 {
     auto& keyDown = direction < 0
         ? previousPresetKeyDown : nextPresetKeyDown;
@@ -6092,7 +6418,7 @@ bool DynamisAudioProcessorEditor::handlePresetCursorKey(int direction)
     return true;
 }
 
-void DynamisAudioProcessorEditor::stepPreset(int direction)
+void TransformAudioProcessorEditor::stepPreset(int direction)
 {
     const auto files = navigationPresetFiles();
     if (files.isEmpty())
@@ -6112,7 +6438,7 @@ void DynamisAudioProcessorEditor::stepPreset(int direction)
     loadPresetFile(files[nextIndex]);
 }
 
-void DynamisAudioProcessorEditor::showPresetQuickMenu()
+void TransformAudioProcessorEditor::showPresetQuickMenu()
 {
     const auto files = navigationPresetFiles();
     if (files.isEmpty())
@@ -6124,7 +6450,7 @@ void DynamisAudioProcessorEditor::showPresetQuickMenu()
     }
 
     const auto safeThis = juce::Component::SafePointer<
-        DynamisAudioProcessorEditor>(this);
+        TransformAudioProcessorEditor>(this);
     auto quickList = std::make_unique<PresetPopupList>(
         files, currentPresetFile, processor.componentPalette(),
         [safeThis](const juce::File& file)
@@ -6136,6 +6462,7 @@ void DynamisAudioProcessorEditor::showPresetQuickMenu()
     juce::PopupMenu menu;
     menu.setLookAndFeel(&lookAndFeel);
     menu.addCustomItem(1, std::move(quickList), nullptr, "Preset list");
+    lookAndFeel.setPopupBorderColour(filterAccent(1));
     menu.showMenuAsync(
         juce::PopupMenu::Options()
             .withTargetComponent(&currentPresetLabel)
@@ -6146,12 +6473,12 @@ void DynamisAudioProcessorEditor::showPresetQuickMenu()
             .withMaximumNumColumns(1));
 }
 
-int DynamisAudioProcessorEditor::getNumRows()
+int TransformAudioProcessorEditor::getNumRows()
 {
     return (visiblePresetFiles.size() + 1) / 2;
 }
 
-void DynamisAudioProcessorEditor::paintListBoxItem(
+void TransformAudioProcessorEditor::paintListBoxItem(
     int row, juce::Graphics& g, int width, int height, bool rowIsSelected)
 {
     const int firstColumnWidth = width / 2;
@@ -6198,7 +6525,7 @@ void DynamisAudioProcessorEditor::paintListBoxItem(
     }
 }
 
-void DynamisAudioProcessorEditor::listBoxItemClicked(
+void TransformAudioProcessorEditor::listBoxItemClicked(
     int row, const juce::MouseEvent& event)
 {
     const int eventWidth = event.eventComponent != nullptr
@@ -6237,12 +6564,12 @@ void DynamisAudioProcessorEditor::listBoxItemClicked(
     loadPresetFile(file);
 }
 
-void DynamisAudioProcessorEditor::returnKeyPressed(int row)
+void TransformAudioProcessorEditor::returnKeyPressed(int row)
 {
     loadPresetAtBrowserCell(row, selectedPresetBrowserColumn);
 }
 
-void DynamisAudioProcessorEditor::selectedRowsChanged(int row)
+void TransformAudioProcessorEditor::selectedRowsChanged(int row)
 {
     if (row < 0)
         return;
@@ -6255,7 +6582,7 @@ void DynamisAudioProcessorEditor::selectedRowsChanged(int row)
     presetList.repaintRow(row);
 }
 
-void DynamisAudioProcessorEditor::loadPresetAtBrowserCell(
+void TransformAudioProcessorEditor::loadPresetAtBrowserCell(
     int row, int column)
 {
     const int index = row * 2 + juce::jlimit(0, 1, column);
@@ -6265,7 +6592,7 @@ void DynamisAudioProcessorEditor::loadPresetAtBrowserCell(
     loadPresetFile(visiblePresetFiles[index]);
 }
 
-void DynamisAudioProcessorEditor::loadPresetFile(const juce::File& file)
+void TransformAudioProcessorEditor::loadPresetFile(const juce::File& file)
 {
     const bool preserveMix = mixLockButton.getToggleState();
     const double mixToPreserve = lockedMixValue;
@@ -6299,7 +6626,7 @@ void DynamisAudioProcessorEditor::loadPresetFile(const juce::File& file)
         juce::dontSendNotification);
 }
 
-void DynamisAudioProcessorEditor::saveCurrentPreset()
+void TransformAudioProcessorEditor::saveCurrentPreset()
 {
     if (currentPresetFile == juce::File())
     {
@@ -6310,7 +6637,7 @@ void DynamisAudioProcessorEditor::saveCurrentPreset()
     requestPresetSave(currentPresetFile, false);
 }
 
-void DynamisAudioProcessorEditor::requestPresetSave(const juce::File& file, bool saveAs)
+void TransformAudioProcessorEditor::requestPresetSave(const juce::File& file, bool saveAs)
 {
     if (closingEditor || presetOverwriteWindow != nullptr
         || presetDeleteWindow != nullptr)
@@ -6333,7 +6660,7 @@ void DynamisAudioProcessorEditor::requestPresetSave(const juce::File& file, bool
     presetOverwriteWindow->addButton("Overwrite", 1);
 
     const auto safeThis = juce::Component::SafePointer<
-        DynamisAudioProcessorEditor>(this);
+        TransformAudioProcessorEditor>(this);
     presetOverwriteWindow->enterModalState(
         true,
         juce::ModalCallbackFunction::create(
@@ -6352,7 +6679,7 @@ void DynamisAudioProcessorEditor::requestPresetSave(const juce::File& file, bool
         false);
 }
 
-void DynamisAudioProcessorEditor::writePresetFile(const juce::File& file, bool saveAs,
+void TransformAudioProcessorEditor::writePresetFile(const juce::File& file, bool saveAs,
                                           bool overwriteConfirmed)
 {
     // Recheck the destination before writing, in case a new file appeared.
@@ -6390,10 +6717,10 @@ void DynamisAudioProcessorEditor::writePresetFile(const juce::File& file, bool s
         juce::dontSendNotification);
 }
 
-void DynamisAudioProcessorEditor::showPresetSaveAs()
+void TransformAudioProcessorEditor::showPresetSaveAs()
 {
     if (presetChooserActive) return;
-    const auto root = DynamisAudioProcessor::getPresetsDirectory();
+    const auto root = TransformAudioProcessor::getPresetsDirectory();
     root.createDirectory();
     auto destinationFolder = selectedPresetFolder;
     if (! destinationFolder.isDirectory()
@@ -6409,10 +6736,10 @@ void DynamisAudioProcessorEditor::showPresetSaveAs()
     presetChooserActive = true;
     if (componentThemeEditor != nullptr) componentThemeEditor->setExternalDialogActive(true);
     presetFileChooser = std::make_unique<juce::FileChooser>(
-        "Save Dynamis Preset As", suggestedFile,
+        "Save Transform Preset As", suggestedFile,
         "*" + juce::String(presetFileExtension), true, false, this);
     const auto safeThis = juce::Component::SafePointer<
-        DynamisAudioProcessorEditor>(this);
+        TransformAudioProcessorEditor>(this);
     presetFileChooser->launchAsync(
         juce::FileBrowserComponent::saveMode
             | juce::FileBrowserComponent::canSelectFiles,
@@ -6433,13 +6760,13 @@ void DynamisAudioProcessorEditor::showPresetSaveAs()
                     file = file.withFileExtension(presetFileExtension);
 
                 const auto rootDirectory =
-                    DynamisAudioProcessor::getPresetsDirectory();
+                    TransformAudioProcessor::getPresetsDirectory();
                 const auto parentDirectory = file.getParentDirectory();
                 if (parentDirectory != rootDirectory
                     && ! parentDirectory.isAChildOf(rootDirectory))
                 {
                     editor->information.setText(
-                        "PRESET SAVE FAILED | Presets must be saved inside the Dynamis Presets folder.",
+                        "PRESET SAVE FAILED | Presets must be saved inside the Transform Presets folder.",
                         juce::dontSendNotification);
                     return;
                 }
@@ -6449,7 +6776,7 @@ void DynamisAudioProcessorEditor::showPresetSaveAs()
         });
 }
 
-void DynamisAudioProcessorEditor::paint(juce::Graphics& g)
+void TransformAudioProcessorEditor::paint(juce::Graphics& g)
 {
     const int designHeight = activeDesignHeight();
     g.fillAll(templateTheme::ink(*this, juce::Colour(0xff1b2026)));
@@ -6464,17 +6791,14 @@ void DynamisAudioProcessorEditor::paint(juce::Graphics& g)
     g.addTransform(
         juce::AffineTransform::scale(scale).translated(offsetX, offsetY));
 
-    paintPanelSurround(g, { 8.0f, 52.0f,
-                           static_cast<float>(designWidth - 16), 216.0f }, 0.0f);
+    paintPanelSurround(g, { 8.0f, 52.0f, static_cast<float>(designWidth - 16), 216.0f }, 0.0f);
 
     const auto drawControlPanel = [this, &g](float x, float y,
-                                       float width, float height, bool displayPanel = false)
+                                       float width, float height)
     {
-        const auto& palette = processor.componentPalette();
-        g.setColour(templateTheme::colour(palette, displayPanel ? templateTheme::displayPanelBackground : templateTheme::mainPanelBackground));
+        g.setColour(templateTheme::colour(processor.componentPalette(), templateTheme::mainPanelBackground));
         g.fillRoundedRectangle(x, y, width, height, 8.0f);
-        g.setColour(displayPanel ? templateTheme::colour(palette, templateTheme::displayPanelOutline)
-                                 : templateTheme::ink(*this, knobTrackColour));
+        g.setColour(templateTheme::ink(*this, knobTrackColour));
         g.drawRoundedRectangle(x, y, width, height, 8.0f, 1.0f);
     };
 
@@ -6484,259 +6808,54 @@ void DynamisAudioProcessorEditor::paint(juce::Graphics& g)
         g.setColour(templateTheme::ink(*this, knobTrackColour));
         g.drawLine(288.0f, 70.0f, 288.0f, 250.0f, 1.0f);
     }
-    else if (fxView != FxView::multiband)
-    {
-        drawControlPanel(18.0f, 62.0f, 344.0f, 170.0f, true);
-        drawControlPanel(368.0f, 62.0f, 456.0f, 170.0f);
-        drawControlPanel(830.0f, 62.0f, 78.0f, 170.0f);
-        const auto& palette = processor.componentPalette();
-        const bool expanderView = fxView == FxView::expander;
-        const bool waveView = fxView == FxView::limiter;
-        const auto graphInk = templateTheme::colour(palette, expanderView ? templateTheme::expanderCurve : templateTheme::compressorCurve);
-        const auto thresholdInk = templateTheme::colour(palette, expanderView ? templateTheme::expanderThreshold : templateTheme::compressorThreshold);
-        const auto textInk = templateTheme::colour(palette, templateTheme::displayText);
-        const auto gridInk = templateTheme::colour(palette, templateTheme::displayGrid);
-        const auto waveformInInk = templateTheme::colour(palette, templateTheme::limiterInputWave);
-        const auto waveformOutInk = templateTheme::colour(palette, templateTheme::limiterOutputWave);
-        const auto ceilingInk = templateTheme::colour(palette, templateTheme::limiterCeiling);
-        const juce::Rectangle<float> plot(49.0f, 84.0f, 150.0f, 122.0f);
-        const auto xAt = [&plot](float db) { return plot.getX() + (db + 60.0f) * plot.getWidth() / 60.0f; };
-        const auto yAt = [&plot](float db) { return plot.getBottom() - (db + 60.0f) * plot.getHeight() / 60.0f; };
-        g.setColour(templateTheme::colour(palette, templateTheme::displayBackground));
-        g.fillRect(plot);
-        g.setFont(juce::FontOptions(9.0f));
-        const bool graphActive = selectedFxDisplayActive();
-        if (graphActive && !waveView)
-        {
-            for (int db = -60; db <= 0; db += 12)
-            {
-                const auto level = static_cast<float>(db);
-                const float x = xAt(level), y = yAt(level);
-                g.setColour(gridInk.withAlpha(0.6f));
-                g.drawVerticalLine(juce::roundToInt(x), plot.getY(), plot.getBottom());
-                g.drawHorizontalLine(juce::roundToInt(y), plot.getX(), plot.getRight());
-                g.setColour(textInk);
-                g.drawText(juce::String(db), juce::roundToInt(x) - 15, 207, 30, 12, juce::Justification::centred);
-                g.drawText(juce::String(db), 22, juce::roundToInt(y) - 6, 24, 12, juce::Justification::centredRight);
-            }
-            g.setColour(textInk);
-            g.drawText("INPUT", 49, 218, 150, 11, juce::Justification::centred);
-            g.setColour(gridInk.brighter(0.4f));
-            g.drawLine(plot.getX(), plot.getBottom(), plot.getRight(), plot.getY(), 1.0f);
-            const auto param = [this](const char* id)
-            {
-                auto* p = processor.parameters.getParameter(id);
-                const auto animated = processor.getSequencerAnimatedNormalised(id);
-                return p != nullptr ? p->convertFrom0to1(animated.value_or(p->getValue())) : 0.0f;
-            };
-            const float threshold = param(expanderView ? "expThreshold" : "threshold");
-            const float ratio = param(expanderView ? "expRatio" : "ratio");
-            const float expRange = expanderView ? param("expRange") : 0.0f;
-            const bool noiseGate = expanderView && expGateButton.getToggleState();
-            const float knee = expanderView ? (noiseGate ? 0.0f : dynamis::expanderKneeWidth(juce::roundToInt(param("expKnee")))) : param("knee");
-            if (expanderView)
-            {
-                const float closing = xAt(juce::jlimit(-60.0f, 0.0f, threshold - param("expHysteresis")));
-                g.setColour(thresholdInk.withAlpha(0.12f));
-                g.fillRect(juce::Rectangle<float>(closing, plot.getY(), xAt(threshold) - closing, plot.getHeight()));
-                g.setColour(thresholdInk.withAlpha(0.4f));
-                g.drawVerticalLine(juce::roundToInt(closing), plot.getY(), plot.getBottom());
-            }
-            const float kneeL = xAt(juce::jlimit(-60.0f, 0.0f, threshold - knee * (expanderView ? 1.0f : 0.5f)));
-            const float kneeR = xAt(juce::jlimit(-60.0f, 0.0f, threshold + knee * (expanderView ? 0.0f : 0.5f)));
-            g.setColour(thresholdInk.withAlpha(0.10f));
-            g.fillRect(juce::Rectangle<float>(kneeL, plot.getY(), kneeR - kneeL, plot.getHeight()));
-            g.setColour(thresholdInk.withAlpha(0.5f));
-            g.drawVerticalLine(juce::roundToInt(xAt(threshold)), plot.getY(), plot.getBottom());
-            juce::Path curve;
-            const int curveSteps = juce::roundToInt(plot.getWidth());
-            for (int i = 0; i <= curveSteps; ++i)
-            {
-                const float input = -60.0f + 60.0f * static_cast<float>(i) / static_cast<float>(curveSteps);
-                const float output = input - (expanderView
-                    ? dynamis::expansionReductionDb(input, threshold, ratio, expRange, noiseGate, knee)
-                    : dynamis::gainReductionDb(input, threshold, ratio, knee));
-                const float x = xAt(input), y = yAt(juce::jlimit(-60.0f, 0.0f, output));
-                if (i == 0) curve.startNewSubPath(x, y); else curve.lineTo(x, y);
-            }
-            g.setColour(graphInk);
-            g.strokePath(curve, juce::PathStrokeType(1.8f));
-        }
-        else if (graphActive)
-        {
-            const auto yAmp = [&plot](float amplitude)
-                { return plot.getCentreY() - juce::jlimit(-1.25f, 1.25f, amplitude) * plot.getHeight() / 2.5f; };
-            g.setColour(gridInk.withAlpha(0.6f));
-            for (int i = 0; i <= 4; ++i)
-                g.drawVerticalLine(juce::roundToInt(plot.getX() + plot.getWidth() * static_cast<float>(i) / 4.0f),
-                    plot.getY(), plot.getBottom());
-            g.drawHorizontalLine(juce::roundToInt(yAmp(0.0f)), plot.getX(), plot.getRight());
-            const auto wave = processor.limiterWaveform();
-            const float step = plot.getWidth() / static_cast<float>(wave.size());
-            for (int layer = 0; layer < 2; ++layer)
-            {
-                g.setColour(layer == 0 ? waveformInInk.withAlpha(0.28f) : waveformOutInk.withAlpha(0.95f));
-                for (size_t i = 0; i < wave.size(); ++i)
-                {
-                    const float x = plot.getX() + (static_cast<float>(i) + 0.5f) * step;
-                    const float top = yAmp(layer == 0 ? wave[i].inHigh : wave[i].outHigh);
-                    const float bottom = yAmp(layer == 0 ? wave[i].inLow : wave[i].outLow);
-                    g.drawLine(x, top, x, juce::jmax(top + 0.3f, bottom), 0.9f);
-                }
-            }
-            const float ceiling = processor.limiterCeilingAmplitude();
-            g.setColour(ceilingInk.withAlpha(0.85f));
-            for (float polarity : { -1.0f, 1.0f })
-            {
-                const float y = yAmp(ceiling * polarity);
-                g.drawLine(plot.getX(), y, plot.getRight(), y, 1.0f);
-            }
-            g.setColour(textInk);
-            g.drawText("1", 22, juce::roundToInt(yAmp(1.0f)) - 6, 24, 12, juce::Justification::centredRight);
-            g.drawText("0", 22, juce::roundToInt(yAmp(0.0f)) - 6, 24, 12, juce::Justification::centredRight);
-            g.drawText("-1", 22, juce::roundToInt(yAmp(-1.0f)) - 6, 24, 12, juce::Justification::centredRight);
-            g.setColour(waveformInInk.withAlpha(0.7f));
-            g.drawText("IN", 49, 208, 29, 12, juce::Justification::centred);
-            g.setColour(waveformOutInk);
-            g.drawText("OUT", 78, 208, 30, 12, juce::Justification::centred);
-            g.setColour(ceilingInk);
-            g.drawText("CEILING", 108, 208, 48, 12, juce::Justification::centred);
-            g.setColour(textInk);
-            g.drawText("2.56 s", 156, 208, 43, 12, juce::Justification::centred);
-        }
-        // Equal-width meter columns: signal peaks rise from the bottom,
-        // while the compressor gain reduction descends from zero at the top.
-        const auto drawMeter = [&g, &palette, textInk, gridInk](int column, const char* caption,
-                                      float leftReading, float rightReading, float leftHeld, float rightHeld, bool gainReduction)
-        {
-            constexpr int columnWidth = 45;
-            const int left = 217 + column * columnWidth;
-            const int rangeDb = gainReduction ? 36 : 60;
-            g.setFont(juce::FontOptions(8.5f));
-            for (int ch = 0; ch < 2; ++ch)
-            {
-                const float reading = ch == 0 ? leftReading : rightReading;
-                const juce::Rectangle<float> meter(static_cast<float>(left + 3 + ch * 10), 84.0f, 8.0f, 122.0f);
-                const float db = gainReduction ? -reading : dynamis::toDb(reading);
-                const float fraction = gainReduction ? reading / static_cast<float>(rangeDb)
-                    : (db + static_cast<float>(rangeDb)) / static_cast<float>(rangeDb);
-                const float held = (ch == 0 ? leftHeld : rightHeld) / static_cast<float>(rangeDb);
-                paintDynamicsMeter(g, palette, meter, fraction, gainReduction,
-                                   false, !gainReduction && reading > 1.0f, true, held);
-                const auto value = !gainReduction && reading <= 0.0f ? juce::String("-inf")
-                    : juce::String(std::abs(db) < 0.05f ? 0.0f : db, 1);
-                g.setColour(textInk);
-                g.drawText(juce::String(ch == 0 ? "L " : "R ") + value, left + 3, 207 + ch * 10,
-                    columnWidth - 3, 11, juce::Justification::centredLeft, false);
-            }
-            for (int tick = 0; tick <= rangeDb; tick += 12)
-            {
-                const float y = 84.0f + 122.0f * static_cast<float>(tick) / static_cast<float>(rangeDb);
-                g.setColour(gridInk);
-                g.drawLine(static_cast<float>(left + 22), y, static_cast<float>(left + 25), y);
-                g.setColour(textInk);
-                g.drawText(juce::String(-tick), left + 26, juce::roundToInt(y) - 5, 19, 10,
-                    juce::Justification::centredLeft);
-            }
-            g.setColour(textInk);
-            g.drawText(caption, left, 66, columnWidth, 15, juce::Justification::centred);
-        };
-        const float reductionL = waveView ? processor.limiterReductionDb(0)
-            : expanderView ? processor.expanderReductionDb(0) : processor.compressorReductionDb(0);
-        const float reductionR = waveView ? processor.limiterReductionDb(1)
-            : expanderView ? processor.expanderReductionDb(1) : processor.compressorReductionDb(1);
-        const float heldL = waveView ? processor.limiterHeldDb(0)
-            : expanderView ? processor.expanderHeldDb(0) : processor.compressorHeldDb(0);
-        const float heldR = waveView ? processor.limiterHeldDb(1)
-            : expanderView ? processor.expanderHeldDb(1) : processor.compressorHeldDb(1);
-        drawMeter(0, "IN", processor.inputPeak(0), processor.inputPeak(1),
-                  processor.inputHeldDb(0), processor.inputHeldDb(1), false);
-        drawMeter(1, "GR", graphActive ? reductionL : 0.0f, graphActive ? reductionR : 0.0f,
-                  graphActive ? heldL : 0.0f, graphActive ? heldR : 0.0f, true);
-        drawMeter(2, "OUT", processor.outputPeak(0), processor.outputPeak(1),
-                  processor.outputHeldDb(0), processor.outputHeldDb(1), false);
-
-    }
     else
     {
-        drawControlPanel(18.0f, 62.0f, 146.0f, 170.0f, true);
-        for (int band = 0; band < 3; ++band)
-            drawControlPanel(170.0f + 220.0f * static_cast<float>(band), 62.0f, 214.0f, 170.0f);
-        drawControlPanel(830.0f, 62.0f, 78.0f, 170.0f);
-        const auto& palette = processor.componentPalette();
-        const std::array<templateTheme::Role, 3> regionRoles {
-            templateTheme::crossoverLow, templateTheme::crossoverMid, templateTheme::crossoverHigh };
-        const auto textInk = templateTheme::colour(palette, templateTheme::text);
-        const auto displayTextInk = templateTheme::colour(palette, templateTheme::displayText);
-        const auto displayBackgroundInk = templateTheme::colour(palette, templateTheme::displayBackground);
-        // Crossover frequency regions, not a spectral analyser.
-        const juce::Rectangle<float> frequencyPlot(27.0f, 86.0f, 128.0f, 63.0f);
-        const auto frequencyX = [&frequencyPlot](float hz)
+        // One shared tab panel above the module editor; panel gaps are 6 px.
+        drawControlPanel(18.0f, 62.0f, 818.0f, 30.0f);
+        if (selectedModule == static_cast<int>(transform::modules::Id::tune))
         {
-            return frequencyPlot.getX() + frequencyPlot.getWidth()
-                * std::log(std::clamp(hz, 20.0f, 20000.0f) / 20.0f) / std::log(1000.0f);
-        };
-        const auto crossHz = [this](const char* id)
-        {
-            auto* p = processor.parameters.getParameter(id);
-            return p != nullptr ? p->convertFrom0to1(processor.getSequencerAnimatedNormalised(id).value_or(p->getValue())) : 250.0f;
-        };
-        const bool mbOn = selectedFxDisplayActive();
-        const std::array<float, 4> edges = mbOn
-            ? std::array<float, 4> { frequencyPlot.getX(), frequencyX(crossHz("mbLowCross")),
-                frequencyX(crossHz("mbHighCross")), frequencyPlot.getRight() }
-            : std::array<float, 4> {};
-        const char* bandNames[] = { "LOW", "MID", "HIGH" };
-        const bool anySolo = std::any_of(mbSoloButtons.begin(), mbSoloButtons.end(),
-            [](const auto& button) { return button.getToggleState(); });
-        g.setColour(displayBackgroundInk);
-        g.fillRect(frequencyPlot);
-        g.setFont(juce::FontOptions(9.0f));
-        for (size_t band = 0; band < dynamis::bandCount; ++band)
-        {
-            const bool audible = mbOn && (!anySolo || mbSoloButtons[band].getToggleState());
-            const bool processing = audible && (mbBandPowerButtons[band].getToggleState() || mbSoloButtons[band].getToggleState());
-            const auto bandTextInk = audible ? textInk : sequencerDisabledText(mbPowerButton);
-            const juce::Rectangle<float> region(edges[band], frequencyPlot.getY(), edges[band + 1] - edges[band], frequencyPlot.getHeight());
-            if (mbOn)
-            {
-                g.setColour(templateTheme::colour(palette, regionRoles[band]).withAlpha(audible ? (band == 1 ? 0.20f : 0.11f) : 0.04f));
-                g.fillRect(region);
-            }
-            const auto meterTextInk = audible ? displayTextInk : displayTextInk.interpolatedWith(displayBackgroundInk, 0.52f);
-            g.setColour(meterTextInk);
-            if (region.getWidth() >= juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), bandNames[band]) + 4.0f)
-                g.drawText(bandNames[band], region.toNearestInt().reduced(2), juce::Justification::centred, false);
-            if (band != 0 && mbOn)
-            {
-                g.setColour(templateTheme::colour(palette, templateTheme::crossoverLine).withAlpha(0.9f));
-                g.drawLine(edges[band], frequencyPlot.getY(), edges[band], frequencyPlot.getBottom(), 1.0f);
-            }
-            const int panelX = 170 + 220 * static_cast<int>(band);
-            g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
-            g.setColour(bandTextInk);
-            g.drawText(bandNames[band], panelX + 23, 65, 33, 16, juce::Justification::centredLeft);
-            g.setFont(juce::FontOptions(9.0f));
-            g.setColour(meterTextInk);
-            const float adjustment = processing ? processor.multibandAdjustmentDb(band) : 0.0f;
-            const float heldReduction = processing ? processor.multibandHeldDb(band) : 0.0f;
-            const float heldUp = processing ? processor.multibandBoostHeldDb(band) : 0.0f;
-            const bool boosting = adjustment > 0.0f || (adjustment == 0.0f && mbModeBoxes[band].getSelectedId() == 2);
-            g.drawText(boosting ? "UP" : "GR", panelX + 56, 65, 16, 16, juce::Justification::centred);
-            const juce::Rectangle<float> gr(static_cast<float>(panelX + 74), 70.0f, 84.0f, 7.0f);
-            paintDynamicsMeter(g, palette, gr, std::abs(adjustment) / 36.0f,
-                               true, true, false, processing, juce::jmax(heldReduction, heldUp) / 36.0f,
-                               boosting, heldUp > heldReduction);
-            g.setFont(juce::FontOptions(9.0f));
-            g.setColour(meterTextInk);
-            g.drawText(juce::String(std::abs(adjustment) < 0.05f ? 0.0f : adjustment, 1) + " dB", panelX + 162, 65, 47, 16,
-                juce::Justification::centredRight);
+            drawControlPanel(18.0f, 98.0f, 320.0f, 134.0f);
+            drawControlPanel(344.0f, 98.0f, 492.0f, 134.0f);
         }
+        else if (selectedModule == static_cast<int>(transform::modules::Id::harmony))
+        {
+            drawControlPanel(18.0f, 98.0f, 78.0f, 134.0f);
+            for (int i = 0; i < 4; ++i)
+                drawControlPanel(static_cast<float>(102 + i * 185), 98.0f, 179.0f, 134.0f);
+        }
+        else if (selectedModule == static_cast<int>(transform::modules::Id::vocoder)
+              || selectedModule == static_cast<int>(transform::modules::Id::pitch)
+              || selectedModule == static_cast<int>(transform::modules::Id::freq)
+              || selectedModule == static_cast<int>(transform::modules::Id::morph)
+              || selectedModule == static_cast<int>(transform::modules::Id::deEss))
+        {
+            drawControlPanel(18.0f, 98.0f, 106.0f, 134.0f);
+            drawControlPanel(130.0f, 98.0f, 706.0f, 134.0f);
+        }
+        else if (selectedModule == static_cast<int>(transform::modules::Id::channel))
+        {
+            drawControlPanel(18.0f, 98.0f, 406.0f, 134.0f);
+            drawControlPanel(430.0f, 98.0f, 406.0f, 134.0f);
+        }
+        else if (selectedModule == static_cast<int>(transform::modules::Id::grain))
+        {
+            drawControlPanel(18.0f, 98.0f, 150.0f, 134.0f);
+            drawControlPanel(174.0f, 98.0f, 662.0f, 134.0f);
+        }
+        else if (selectedModule == static_cast<int>(transform::modules::Id::freeze))
+        {
+            drawControlPanel(18.0f, 98.0f, 116.0f, 134.0f);
+            drawControlPanel(140.0f, 98.0f, 116.0f, 134.0f);
+            drawControlPanel(262.0f, 98.0f, 574.0f, 134.0f);
+        }
+        else
+            drawControlPanel(18.0f, 98.0f, 818.0f, 134.0f);
+        drawControlPanel(842.0f, 62.0f, 66.0f, 170.0f);
     }
 
     const juce::Rectangle<float> typeStrip(
         18.0f, 53.0f, static_cast<float>(designWidth - 36), 7.0f);
-    templateTheme::paintColourBar(g,typeStrip,processor.componentPalette());
+    templateTheme::paintColourBar(g, typeStrip, processor.componentPalette());
 
     if (logoDrawable != nullptr)
         logoDrawable->drawWithin(
@@ -6748,186 +6867,48 @@ void DynamisAudioProcessorEditor::paint(juce::Graphics& g)
     else
     {
         g.setColour(templateTheme::ink(*this, juce::Colours::lightgrey));
-        g.setFont(juce::FontOptions(20.0f, juce::Font::bold));
-        g.drawText(juce::String(JucePlugin_Name).toUpperCase(),
-                   22, 5, 280, 43, juce::Justification::centredLeft);
-    }
-    if (!presetBrowserOpen)
-    {
-        g.setColour(templateTheme::ink(*this, knobLabelColour));
-        for (int slot = 0; slot < 3; ++slot)
-        {
-            const float x = static_cast<float>(fxSelectorSlot(slot).getRight() + (fxSelectorPitch - fxSelectorWidth) / 2);
-            constexpr float y = 26.0f;
-            juce::Path chevron;
-            chevron.startNewSubPath(x - 2.5f, y - 4.0f);
-            chevron.lineTo(x + 2.5f, y);
-            chevron.lineTo(x - 2.5f, y + 4.0f);
-            g.strokePath(chevron, juce::PathStrokeType(1.3f));
-        }
+        g.setFont(juce::Font(juce::FontOptions(22.0f, juce::Font::bold)));
+        g.drawText("Transform", juce::Rectangle<int>(22, 5, 280, 43),
+                   juce::Justification::centredLeft, false);
     }
     g.restoreState();
 }
 
-void DynamisAudioProcessorEditor::paintOverChildren(juce::Graphics& g)
+void TransformAudioProcessorEditor::resized()
 {
-    if (fxDragFrom < 0 || presetBrowserOpen) return;
-    if (fxDragTo >= 0)
-    {
-        const auto target = getLocalArea(&content, fxSelectorSlot(fxDragTo)).toFloat();
-        g.setColour(templateTheme::ink(*this, knobIndicatorColour));
-        g.drawRoundedRectangle(target.reduced(1.0f), 3.0f, 2.0f);
-    }
-    if (fxDragImage.isValid())
-    {
-        const auto ghost = getLocalArea(&content, juce::Rectangle<int>(
-            fxDragPoint.x - fxSelectorWidth / 2, fxDragPoint.y + 14, fxSelectorWidth, 26));
-        g.setOpacity(0.84f);
-        g.drawImageWithin(fxDragImage, ghost.getX(), ghost.getY(), ghost.getWidth(), ghost.getHeight(),
-                          juce::RectanglePlacement::stretchToFit);
-        g.setOpacity(1.0f);
-    }
-}
-
-void DynamisAudioProcessorEditor::resized()
-{
-    if (zoomReady)
-        processor.setInstanceZoom(juce::roundToInt(100.0f * getWidth() / designWidth));
+    if (zoomTrackingReady)
+        processor.setEditorZoomPercent(juce::roundToInt(100.0f * getWidth() / designWidth));
     const int designHeight = activeDesignHeight();
     content.setTransform(juce::AffineTransform());
     content.setBounds(0, 0, designWidth, designHeight);
     const float scale = juce::jmin(
         static_cast<float>(getWidth()) / static_cast<float>(designWidth),
         static_cast<float>(getHeight()) / static_cast<float>(designHeight));
+    if (componentThemeEditor != nullptr) componentThemeEditor->setZoomScale(scale);
     const float offsetX = 0.5f * (static_cast<float>(getWidth())
         - static_cast<float>(designWidth) * scale);
     const float offsetY = 0.5f * (static_cast<float>(getHeight())
         - static_cast<float>(designHeight) * scale);
     content.setTransform(
         juce::AffineTransform::scale(scale).translated(offsetX, offsetY));
-    if (componentThemeEditor != nullptr) componentThemeEditor->setZoomScale(scale);
 
-    const auto placeDial = [](Dial* dial, int centreX, int labelY, int width, int sliderHeight)
+    constexpr int knobWidth = 60;
+    constexpr int labelWidth = 70;
+    const auto placeDial = [knobWidth, labelWidth](
+        Dial* dial, int knobX, int labelY)
     {
-        if (dial == nullptr) return;
-        dial->label.setBounds(centreX - width / 2, labelY, width, 13);
-        dial->slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, width, 18);
-        dial->slider.setBounds(centreX - width / 2, labelY + 13, width, sliderHeight);
+        if (dial == nullptr)
+            return;
+        dial->label.setBounds(
+            knobX - (labelWidth - knobWidth) / 2,
+            labelY, labelWidth, 13);
+        dial->slider.setBounds(knobX, labelY + 13, knobWidth, 57);
     };
-    // Use the actual caption width, not the knob cell width. All seven A
-    // buttons share the same gap, centre line and hit area.
-    const auto placeAutomaticButton = [](juce::ToggleButton& button, const Dial* dial)
-    {
-        const auto header = dial->label.getBounds();
-        const float captionWidth = juce::GlyphArrangement::getStringWidth(dial->label.getFont(), dial->label.getText());
-        const int left = juce::roundToInt(static_cast<float>(header.getCentreX()) + captionWidth * 0.5f);
-        button.setBounds(left, header.getY() - 3, 19, 19);
-    };
-    layoutFxSelectors();
-    deltaButton.setBounds(305, 13, 30, 26);
-    constexpr int dynamicsDialWidth = 76, dynamicsDialHeight = 57;
-    constexpr int dynamicsColumnPitch = 76, dynamicsRowPitch = 73;
-    for (int i = 0; i < 6; ++i)
-        placeDial(compressorDials[static_cast<size_t>(i)], 406 + i * dynamicsColumnPitch,
-                  84, dynamicsDialWidth, dynamicsDialHeight);
-    for (int i = 0; i < 3; ++i)
-    {
-        placeDial(compAdvancedDials[static_cast<size_t>(i)], 406 + i * dynamicsColumnPitch,
-                  84 + dynamicsRowPitch, dynamicsDialWidth, dynamicsDialHeight);
-        placeDial(compCharacterDials[static_cast<size_t>(i)], 634 + i * dynamicsColumnPitch,
-                  84 + dynamicsRowPitch, dynamicsDialWidth, dynamicsDialHeight);
-    }
-    compRmsButton.setBounds(377, 65, 60, 17);
-    placeAutomaticButton(compAutoButton, compressorDials[5]);
-    placeAutomaticButton(compAutoReleaseButton, compressorDials[4]);
-    compExternalButton.setBounds(443, 65, 65, 17);
-    sidechainListenButton.setBounds(49, 65, 150, 16);
-    // EXP shares COMP's exact knob grid; the sixth column is reserved for KNEE.
-    for (int i = 0; i < static_cast<int>(expanderDials.size()); ++i)
-        placeDial(expanderDials[static_cast<size_t>(i)], 406 + (i < 3 ? i : i - 3) * dynamicsColumnPitch,
-                  i < 3 ? 84 : 84 + dynamicsRowPitch, dynamicsDialWidth, dynamicsDialHeight);
-    for (int i = 0; i < 2; ++i)
-        placeDial(expDetectorDials[static_cast<size_t>(i)], 406 + (i + 3) * dynamicsColumnPitch,
-                  84, dynamicsDialWidth, dynamicsDialHeight);
-    expRmsButton.setBounds(377, 65, 60, 17);
-    expExternalButton.setBounds(443, 65, 65, 17);
-    expGateButton.setBounds(514, 65, 60, 17);
-    placeAutomaticButton(expAutoReleaseButton, expanderDials[5]);
-    // Same full-size grid as COMP, translated 20 design pixels right.
-    // THRESH / CEILING above REL / LINK / HOLD.
-    constexpr int limiterShiftX = 20;
-    for (int i = 0; i < 5; ++i)
-        placeDial(limiterDials[static_cast<size_t>(i)],
-                  406 + limiterShiftX + (i < 2 ? i : i - 2) * dynamicsColumnPitch,
-                  84 + (i < 2 ? 0 : dynamicsRowPitch), dynamicsDialWidth, dynamicsDialHeight);
-    placeAutomaticButton(limAutoButton, limiterDials[2]);
-    // Radio options must run vertically. Use the established compact radio
-    // geometry and align the heading with the visible left edge of each LED.
-    constexpr int lookX = 620 + limiterShiftX, osX = 718 + limiterShiftX;
-    const auto placeChoiceColumn = [](juce::Label& heading, auto& radios, int x, int width)
-    {
-        using namespace dca::compactRadio;
-        constexpr int qualityY = 84;
-        heading.setBounds(x + headingInset, qualityY, width - headingInset, headingHeight);
-        for (size_t i = 0; i < radios.size(); ++i)
-            radios[i].setBounds(x, qualityY + firstRowOffset + static_cast<int>(i) * rowPitch,
-                               width, rowHeight);
-    };
-    // Centre the visible KNEE group, rather than its empty layout cell, on
-    // COMP's sixth knob centre. Keep the LED/captions and heading left-aligned.
-    const juce::Font kneeOptionFont(juce::FontOptions(dca::compactRadio::optionFontSize, juce::Font::bold));
-    float kneeCaptionWidth = 0.0f;
-    for (const auto& radio : expKneeRadios)
-        kneeCaptionWidth = juce::jmax(kneeCaptionWidth, juce::GlyphArrangement::getStringWidth(kneeOptionFont, radio.getButtonText()));
-    const float kneeVisibleWidth = juce::jmax(dca::compactRadio::diameter + 5.0f + kneeCaptionWidth,
-        juce::GlyphArrangement::getStringWidth(expKneeHeading.getFont(), expKneeHeading.getText()));
-    const int kneeX = 406 + 5 * dynamicsColumnPitch - juce::roundToInt(kneeVisibleWidth * 0.5f) - dca::compactRadio::headingInset;
-    placeChoiceColumn(expKneeHeading, expKneeRadios, kneeX, 824 - kneeX);
-    placeChoiceColumn(limLookaheadHeading, limLookaheadRadios, lookX, 78);
-    placeChoiceColumn(limOversamplingHeading, limOversamplingRadios, osX, 78);
-    limTruePeakButton.setBounds(osX + dca::compactRadio::headingInset, 198, 34, 18);
-    mbSlopeBox.setBounds(27, 65, 62, 17);
-    mbHighSlopeBox.setBounds(93, 65, 62, 17);
-    placeDial(mbCrossDials[0], 56, 162, 70, 48);
-    placeDial(mbCrossDials[1], 126, 162, 70, 48);
-    for (int band = 0; band < 3; ++band)
-    {
-        const int panelX = 170 + band * 220;
-        // Four compact upper-row controls, with matching lower-row centres.
-        const auto b = static_cast<size_t>(band);
-        const auto placeUpperBandDial = [&placeDial](Dial* dial, int centre, int readoutWidth)
-        {
-            placeDial(dial, centre, 84, 54, 48);
-            // Give signed THR and MIX values a little extra text width.
-            // Adjacent fields meet without overlapping; all rotary centres
-            // and heights are identical and the full readout font is kept.
-            dial->slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, readoutWidth, 18);
-            dial->slider.setBounds(centre - readoutWidth / 2, 97, readoutWidth, 48);
-        };
-        for (int control = 0; control < 3; ++control)
-            placeUpperBandDial(mbBandDials[b][static_cast<size_t>(control)], panelX + 26 + control * 54, control == 0 ? 56 : 52);
-        placeUpperBandDial(mbMixDials[b], panelX + 188, 56);
-        // ATT and GAIN sit exactly below THR and MIX. Their full-size text
-        // fits the 56/60 px fields without overlapping adjacent bands.
-        placeDial(mbBandDials[b][3], panelX + 26, 147, 56, 48);
-        placeDial(mbBandDials[b][5], panelX + 188, 147, 60, 48);
-        // REL sits exactly below RATIO. Reserve its original 70 px text
-        // field to the right of ATT, using the spare space beneath KNEE.
-        auto* release = mbBandDials[b][4];
-        release->label.setBounds(panelX + 53, 147, 54, 13);
-        release->slider.getProperties().set("mbRotaryCentreX", 26);
-        release->slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 70, 18);
-        release->slider.setBounds(panelX + 54, 160, 70, 48);
-        // The circular Automatic Release button occupies the blank space beside REL.
-        placeAutomaticButton(mbAutoReleaseButtons[b], mbBandDials[b][4]);
-        mbBandPowerButtons[b].setBounds(panelX + 5, 65, 16, 16);
-        mbSoloButtons[static_cast<size_t>(band)].setBounds(panelX + 5, 211, 40, 17);
-        mbRmsButtons[static_cast<size_t>(band)].setBounds(panelX + 49, 211, 34, 17);
-        mbModeBoxes[static_cast<size_t>(band)].setBounds(panelX + 87, 211, 58, 17);
-        mbLinkBoxes[static_cast<size_t>(band)].setBounds(panelX + 149, 211, 60, 17);
-    }
-    placeDial(mixDial, 869, 67, 72, 57);
-    placeDial(outputDial, 869, 154, 72, 57);
+
+    // Retained controls use their exact original Afterglow positions and
+    // sizes. All removed delay-control positions are simply left empty.
+    placeDial(mixDial, 845, 67);
+    placeDial(outputDial, 845, 154);
 
     // Match the actual fitted drawable, not the full available logo space.
     const juce::Rectangle<float> logoArea(22.0f, 5.0f, 280.0f, 43.0f);
@@ -6935,20 +6916,206 @@ void DynamisAudioProcessorEditor::resized()
         juce::RectanglePlacement::xLeft | juce::RectanglePlacement::yMid
         | juce::RectanglePlacement::onlyReduceInSize);
     if (logoDrawable != nullptr)
-    {
-        const auto fitted = placement.appliedTo(logoDrawable->getDrawableBounds(), logoArea);
-        logoHitArea.setBounds(juce::Rectangle<float>(
-            fitted.getX() + fitted.getWidth() * logoVisibleFraction.getX(),
-            fitted.getY() + fitted.getHeight() * logoVisibleFraction.getY(),
-            fitted.getWidth() * logoVisibleFraction.getWidth(),
-            fitted.getHeight() * logoVisibleFraction.getHeight()).getSmallestIntegerContainer());
-    }
+        logoHitArea.setBounds(placement.appliedTo(
+            logoDrawable->getDrawableBounds(), logoArea).getSmallestIntegerContainer());
     else
+        logoHitArea.setBounds(logoArea.toNearestInt());
+    for (int i = 0; i < static_cast<int>(transform::modules::count); ++i)
     {
-        const juce::Font fallbackFont(juce::FontOptions(20.0f, juce::Font::bold));
-        const auto width = juce::GlyphArrangement::getStringWidth(fallbackFont, juce::String(JucePlugin_Name).toUpperCase());
-        logoHitArea.setBounds(logoArea.withWidth(juce::jmin(logoArea.getWidth(), width)).getSmallestIntegerContainer());
+        // 10 identical 76 px tabs, 5 px gaps, centred in the original 818 px panel.
+        const int x = 24 + i * 81;
+        const int width = 76;
+        moduleTabs[static_cast<size_t>(i)].setBounds(x, 65, width, 24);
+        // Coordinates are local to the tab button, not the editor.
+        modulePower[static_cast<size_t>(i)].setBounds(2, 3, 16, 18);
     }
+    tunerDisplay.setBounds(38, 99, 280, 91);
+    tuneScaleLabel.setBounds(50, 199, 50, 20);
+    tuneScaleBox.setBounds(106, 199, 144, 20);
+    const std::array<Dial*, 6> tuneRow {{ tuneKeyDial, tuneAmountDial, tuneSpeedDial,
+        tuneToleranceDial, tuneVibratoDial, tuneReferenceDial }};
+    for (std::size_t i = 0; i < tuneRow.size(); ++i)
+        placeDial(tuneRow[i], 355 + static_cast<int>(i) * 82, 121);
+    for (std::size_t i = 0; i < tuneCustomButtons.size(); ++i)
+        tuneCustomButtons[i].setBounds(352 + static_cast<int>(i) * 40, 201, 37, 25);
+
+    // Centre the visible group using its longest label, retaining a common LED column.
+    const auto centreRadioGroup = [](auto& buttons, int panelX, int panelWidth,
+                                      int firstY, int step, int height)
+    {
+        const juce::Font font(juce::FontOptions(9.0f, juce::Font::bold));
+        float longest = 0.0f;
+        for (const auto& button : buttons)
+            longest = juce::jmax(longest, juce::GlyphArrangement::getStringWidth(font, button.getButtonText()));
+        // LED diameter 10, text gap 5; fixed LED centre is 9 within the button.
+        const int visibleWidth = 15 + static_cast<int>(std::ceil(longest));
+        const int x = panelX + (panelWidth - visibleWidth) / 2 - 4;
+        const int width = juce::jmin(visibleWidth + 8, panelX + panelWidth - x);
+        for (std::size_t i = 0; i < buttons.size(); ++i)
+            buttons[i].setBounds(x, firstY + static_cast<int>(i) * step, width, height);
+    };
+    // PITCH uses the same two-panel geometry and full-size knob row as VOCODER.
+    pitchAlgorithmLabel.setBounds(22, 105, 98, 13);
+    centreRadioGroup(pitchAlgorithmButtons, 18, 106, 120, 15, 15);
+    const std::array<Dial*, 9> pitchRow {{ pitchSemitonesDial, pitchFineDial, pitchFormantDial,
+        pitchExtraDials[0], pitchExtraDials[1], pitchExtraDials[2], pitchExtraDials[3], pitchExtraDials[5], pitchExtraDials[4] }};
+    for (std::size_t i = 0; i < pitchRow.size(); ++i)
+    {
+        const int x = 133 + static_cast<int>(i) * 78;
+        pitchRow[i]->label.setBounds(x, 130, 76, 13);
+        pitchRow[i]->slider.setBounds(x, 143, 76, 57);
+    }
+    // FREQ uses exactly the same grid as PITCH, including both DELAY controls.
+    for (std::size_t i = 0; i < freqDials.size(); ++i)
+    {
+        const int x = 133 + static_cast<int>(i) * 78;
+        freqDials[i]->label.setBounds(x, 130, 76, 13);
+        freqDials[i]->slider.setBounds(x, 143, 76, 57);
+    }
+    freqDivisionDial->label.setBounds(freqDials[3]->label.getBounds());
+    freqDivisionDial->slider.setBounds(freqDials[3]->slider.getBounds());
+    // Shared compact row heights for HARMONY, FREEZE and VOCODER.
+    constexpr int compactTopY = 103;
+    constexpr int compactBottomY = 169;
+    harmonyModeLabel.setBounds(22, 117, 70, 13);
+    centreRadioGroup(harmonyModeButtons, 18, 78, 136, 23, 22);
+    for (std::size_t i = 0; i < harmonyDials.size(); ++i)
+    {
+        const int x = 102 + static_cast<int>(i) * 185;
+        harmonyVoicePower[i].setBounds(x + 2, 100, 16, 16);
+        for (std::size_t j = 0; j < harmonyDials[i].size(); ++j)
+        {
+            auto* dial = harmonyDials[i][j];
+            const int knobX = x + 18 + static_cast<int>(j % 3) * 53;
+            const int y = j < 3 ? compactTopY : compactBottomY;
+            dial->label.setBounds(knobX, y, 53, 14);
+            dial->slider.setBounds(knobX, y + 14, 53, 44);
+        }
+    }
+    freqModeLabel.setBounds(22, 105, 98, 13);
+    centreRadioGroup(freqModeButtons, 18, 106, 120, 17, 17);
+    freqSyncButton.setBounds(freqDials[3]->slider.getBounds().withY(203).withHeight(20));
+    freqRelativeButton.setBounds(26, 196, 90, 20);
+    freqRelativeDial->label.setBounds(freqDials[0]->label.getBounds());
+    freqRelativeDial->slider.setBounds(freqDials[0]->slider.getBounds());
+    // Left activity display; two ten-column rows keep the original rotary height.
+    grainDisplay.setBounds(24, 103, 138, 124);
+    constexpr std::array<int, 20> grainOrder {{ 0, 1, 21, 2, 3, 8, 19, 14, 15, 12, 5, 11, 18, 6, 4, 9, 10, 13, 7, 16 }};
+    for (std::size_t i = 0; i < grainOrder.size(); ++i)
+    {
+        const int x = 180 + static_cast<int>(i % 10) * 65;
+        const int y = i < 10 ? compactTopY : compactBottomY;
+        auto* dial = grainDials[static_cast<std::size_t>(grainOrder[i])];
+        dial->label.setBounds(x, y, 65, 14);
+        dial->slider.setBounds(x, y + 14, 65, 44);
+    }
+    // Reserve the native glyph width plus breathing room, independently of
+    // the 65 px rotary cells. Short neighbours leave room for longer captions.
+    // Keep captions centred above their rotaries whenever spacing permits.
+    for (int row = 0; row < 2; ++row)
+    {
+        constexpr int leftEdge = 172, rightEdge = 836, gap = 2;
+        std::array<int, 10> lefts {}, widths {};
+        for (int column = 0; column < 10; ++column)
+        {
+            auto& label = grainDials[static_cast<std::size_t>(grainOrder[static_cast<std::size_t>(row * 10 + column)])]->label;
+            const auto font = label.getFont();
+            const auto marker = juce::GlyphArrangement::getStringWidth(font, ":: ");
+            widths[static_cast<std::size_t>(column)] = static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(font, ":: " + label.getText()))) + 4;
+            const int centre = label.getBounds().getCentreX();
+            const int preferred = juce::roundToInt(centre - marker * 0.5f - widths[static_cast<std::size_t>(column)] * 0.5f);
+            const int minimum = column == 0 ? leftEdge : lefts[static_cast<std::size_t>(column - 1)] + widths[static_cast<std::size_t>(column - 1)] + gap;
+            lefts[static_cast<std::size_t>(column)] = juce::jmax(preferred, minimum);
+        }
+        for (int column = 9; column >= 0; --column)
+        {
+            const auto c = static_cast<std::size_t>(column);
+            const int limit = column == 9 ? rightEdge : lefts[c + 1] - gap;
+            lefts[c] = juce::jmin(lefts[c], limit - widths[c]);
+            auto& label = grainDials[static_cast<std::size_t>(grainOrder[static_cast<std::size_t>(row * 10 + column)])]->label;
+            label.setBounds(lefts[c], label.getY(), widths[c], label.getHeight());
+        }
+    }
+    grainDials[20]->label.setBounds(grainDials[1]->label.getBounds());
+    grainDials[20]->slider.setBounds(grainDials[1]->slider.getBounds());
+    const auto densityBounds = grainDials[1]->slider.getBounds();
+    grainSyncLabel.setBounds(densityBounds.getRight() - 15, densityBounds.getY(), 16, 13);
+    grainSyncButton.setBounds(densityBounds.getRight() - 14, densityBounds.getY() + 12, 14, 14);
+    constexpr std::array<int, 12> freezeOrder {{ 0, 8, 1, 2, 3, 4, 5, 6, 9, 10, 11, 7 }};
+    for (std::size_t i = 0; i < freezeOrder.size(); ++i)
+    {
+        const int x = 279 + static_cast<int>(i % 6) * 90;
+        const int y = i < 6 ? compactTopY : compactBottomY;
+        auto* dial = freezeDials[static_cast<std::size_t>(freezeOrder[i])];
+        dial->label.setBounds(x, y, 90, 14);
+        dial->slider.setBounds(x, y + 14, 90, 44);
+    }
+    // Both FREEZE selector panels use matching rows and a common LED/text
+    // column within each panel. MODE keeps its position when VOICES is hidden.
+    freezeAlgorithmLabel.setBounds(22, 105, 108, 13);
+    centreRadioGroup(freezeAlgorithmButtons, 18, 116, 120, 15, 15);
+    freezeDirectionLabel.setBounds(22, 170, 108, 13);
+    for (std::size_t i = 0; i < freezeDirectionButtons.size(); ++i)
+        freezeDirectionButtons[i].setBounds(freezeAlgorithmButtons[0].getBounds()
+            .withY(184 + static_cast<int>(i) * 15));
+    freezeModeLabel.setBounds(144, 105, 108, 13);
+    freezeVoiceModeLabel.setBounds(144, 170, 108, 13);
+    centreRadioGroup(freezeVoiceModeButtons, 140, 116, 184, 15, 15);
+    for (std::size_t i = 0; i < freezeModeButtons.size(); ++i)
+        freezeModeButtons[i].setBounds(freezeVoiceModeButtons[0].getBounds()
+            .withY(120 + static_cast<int>(i) * 15));
+    morphModeLabel.setBounds(22, 130, 98, 13);
+    centreRadioGroup(morphModeButtons, 18, 106, 146, 18, 18);
+    for (std::size_t i = 0; i < morphDials.size(); ++i)
+    {
+        const int x = 133 + static_cast<int>(i) * 78;
+        morphDials[i]->label.setBounds(x, 130, 76, 13);
+        morphDials[i]->slider.setBounds(x, 143, 76, 57);
+    }
+    // Two compact rows: analysis and bank shape above, carrier and output below.
+    constexpr std::array<int, 16> vocoderOrder {{ 12, 11, 0, 1, 2, 9, 5, 10, 13, 6, 15, 14, 4, 7, 3, 8 }};
+    for (std::size_t i = 0; i < vocoderOrder.size(); ++i)
+    {
+        const int x = 133 + static_cast<int>(i % 8) * 87;
+        const int y = i < 8 ? compactTopY : compactBottomY;
+        auto* dial = vocoderDials[static_cast<std::size_t>(vocoderOrder[i])];
+        dial->label.setBounds(x, y, 87, 14);
+        dial->slider.setBounds(x, y + 14, 87, 44);
+    }
+    vocoderCarrierLabel.setBounds(22, 101, 98, 13);
+    centreRadioGroup(vocoderCarrierButtons, 18, 106, 115, 15, 15);
+    vocoderBandsDial->label.setBounds(28, 176, 86, 13);
+    vocoderBandsDial->slider.setBounds(28, 189, 86, 40);
+    const std::array<Dial*, 7> deEssRow {{ deEssDials[0], deEssDials[5], deEssDials[1],
+        deEssDials[6], deEssDials[2], deEssDials[3], deEssDials[4] }};
+    for (std::size_t i = 0; i < deEssRow.size(); ++i)
+    {
+        const int x = 175 + static_cast<int>(i) * 90;
+        deEssRow[i]->label.setBounds(x - 6, 130, 88, 13);
+        deEssRow[i]->slider.setBounds(x, 143, 76, 57);
+    }
+    deEssMeter.setBounds(290, 205, 386, 19);
+    const std::array<Dial*, 6> dynamicsRow {{ channelDials[0], channelDials[1], channelDials[7],
+        channelDials[8], channelDials[9], channelDials[10] }};
+    const std::array<Dial*, 6> toneRow {{ channelDials[2], channelDials[3], channelDials[4],
+        channelDials[5], channelDials[6], channelDials[11] }};
+    for (std::size_t i = 0; i < dynamicsRow.size(); ++i)
+    {
+        const int x = 23 + static_cast<int>(i) * 66;
+        dynamicsRow[i]->label.setBounds(x, 130, 66, 13);
+        dynamicsRow[i]->slider.setBounds(x + 3, 143, 60, 57);
+        toneRow[i]->label.setBounds(x + 412, 130, 66, 13);
+        toneRow[i]->slider.setBounds(x + 415, 143, 60, 57);
+    }
+    channelMeter.setBounds(28, 205, 386, 19);
+    deEssModeLabel.setBounds(22, 111, 98, 13);
+    centreRadioGroup(deEssModeButtons, 18, 106, 125, 17, 17);
+    deEssMonitorLabel.setBounds(22, 174, 98, 13);
+    // Align both DE-ESS radio groups to the same LED and text columns.
+    const auto modeRadioBounds = deEssModeButtons.front().getBounds();
+    for (std::size_t i = 0; i < deEssMonitorButtons.size(); ++i)
+        deEssMonitorButtons[i].setBounds(modeRadioBounds.getX(), 188 + static_cast<int>(i) * 17,
+                                         modeRadioBounds.getWidth(), 17);
     dca::sharedHeader::layout(currentPresetLabel, previousPresetButton,
         nextPresetButton, presetBrowserButton, componentThemeButton,
         bypassButton, versionLabel,
@@ -6966,12 +7133,11 @@ void DynamisAudioProcessorEditor::resized()
     presetSaveAsButton.setBounds(870, 130, 26, 26);
     presetOpenFolderButton.setBounds(870, 175, 26, 26);
 
-    information.setBounds(25, 236, 759, 28);
-
+    information.setBounds(25, 236, 676, 28);
     midiLearnButton.setBounds(790, 236, 26, 26);
     randomButton.setBounds(826, 236, 26, 26);
     sequencerButton.setBounds(presetBrowserOpen ? 855 : 862,
-                              (presetBrowserOpen ? 220 : 236),
+                              presetBrowserOpen ? 220 : 236,
                               46, 26);
     sequencerPowerButton.setBounds(2, 3, 16, 20);
     for (auto& panel : sequencerPanels)
@@ -6985,7 +7151,7 @@ void DynamisAudioProcessorEditor::resized()
         if (midiLearnOverlay->isVisible()) midiLearnOverlay->refresh();
     }
 
-    if (isShowing() && ! presetBrowserOpen
+    if (zoomTrackingReady && isShowing() && ! presetBrowserOpen
         && getWidth() != observedEditorWidth)
     {
         const int scalePercent = juce::jlimit(
@@ -6996,144 +7162,140 @@ void DynamisAudioProcessorEditor::resized()
             "ZOOM | " + juce::String(scalePercent) + "%",
             juce::dontSendNotification);
     }
+    observedEditorWidth = getWidth();
 }
 
-void DynamisAudioProcessorEditor::timerCallback()
+void TransformAudioProcessorEditor::ReductionMeter::setReduction(float db)
 {
-    // A host can restore state while an editor already exists.
-    const auto retainedView = processor.getInstanceFxView();
-    if (retainedView != fxView) selectFxView(retainedView);
-    if (currentFxOrder() != fxOrderShown)
+    db = juce::jlimit(0.0f, maxReduction, db);
+    if (std::abs(db - reduction) < 0.025f) return;
+    reduction = db;
+    repaint();
+}
+
+void TransformAudioProcessorEditor::ReductionMeter::paint(juce::Graphics& g)
+{
+    g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
+    g.setColour(templateTheme::ink(*this, knobLabelColour));
+    constexpr int sideWidth = 93;
+    constexpr int gap = 6;
+    g.drawText("Gain Reduction", 0, 0, sideWidth - gap, getHeight(), juce::Justification::centredRight);
+    const auto track = juce::Rectangle<float>(static_cast<float>(sideWidth), 6.0f,
+        static_cast<float>(getWidth() - 2 * sideWidth), 7.0f);
+    g.setColour(templateTheme::ink(*this, knobTrackColour));
+    g.fillRoundedRectangle(track, 3.0f);
+    if (reduction > 0.0f)
     {
-        cancelFxOrderDrag();
-        layoutFxSelectors();
+        g.setColour(templateTheme::ink(*this, linkLedColour));
+        g.fillRoundedRectangle(track.withWidth(track.getWidth() * reduction / maxReduction), 3.0f);
     }
-    if (!isShowing()) cancelFxOrderDrag();
-    processor.setWaveformMonitoring(fxView == FxView::limiter && !presetBrowserOpen && isShowing() && selectedFxDisplayActive());
-    const auto dimControl = [](juce::Component& control, bool enabled)
+    g.setColour(templateTheme::ink(*this, knobValueColour));
+    g.drawText(juce::String(reduction > 0.05f ? -reduction : 0.0f, 1) + " dB",
+        getWidth() - sideWidth + gap, 0, sideWidth - gap, getHeight(), juce::Justification::centredLeft);
+}
+
+void TransformAudioProcessorEditor::GrainDisplay::tick(TransformAudioProcessor& owner)
+{
+    const int previousActive = frame.activeCount;
+    const bool hadMarks = visibleFrame.count != 0;
+    if (owner.readGrainActivity(frame))
     {
-        const bool dimmed = static_cast<bool>(control.getProperties().getWithDefault("sequencerDimmed", false));
-        if (dimmed == !enabled) return;
-        control.getProperties().set("sequencerDimmed", !enabled);
-        control.repaint();
-        for (int i = 0; i < control.getNumChildComponents(); ++i)
-            control.getChildComponent(i)->repaint();
+        staleTicks = 0;
+        if (frame.count > 0)
+        {
+            visibleFrame = frame;
+            holdTicks = 12;
+        }
+        else if (holdTicks > 0 && --holdTicks == 0)
+            visibleFrame.count = 0;
+    }
+    else if (staleTicks < 10 && ++staleTicks == 10)
+    {
+        frame.activeCount = 0;
+        visibleFrame.count = 0;
+        holdTicks = 0;
+    }
+    if (hadMarks || visibleFrame.count != 0 || previousActive != frame.activeCount) repaint();
+    owner.requestGrainActivity();
+}
+
+void TransformAudioProcessorEditor::GrainDisplay::paint(juce::Graphics& g)
+{
+    const auto text = templateTheme::ink(*this, knobLabelColour);
+    const auto grid = templateTheme::ink(*this, knobTrackColour);
+    const auto forward = templateTheme::ink(*this, knobIndicatorColour);
+    const auto reverse = templateTheme::ink(*this, linkLedColour);
+    g.setFont(juce::Font(juce::FontOptions(9.0f, juce::Font::bold)));
+    g.setColour(text);
+    g.drawText("GRAIN ACTIVITY", 0, 0, getWidth(), 12, juce::Justification::centred);
+    const juce::Rectangle<float> plot(21.0f, 17.0f, static_cast<float>(getWidth() - 25), 76.0f);
+    // Fixed logarithmic history: expands the recent region without hiding
+    // older grains or making the grid jump when a new grain arrives.
+    const auto historyX = [&plot](float ms)
+    {
+        return plot.getRight() - plot.getWidth() * std::log1p(juce::jlimit(0.0f, 12000.0f, ms) / 100.0f) / std::log1p(120.0f);
     };
-    const auto dimDials = [&dimControl](const auto& group, bool enabled)
+    g.setFont(juce::Font(juce::FontOptions(8.0f)));
+    for (int st : {-48, -24, 0, 24, 48})
     {
-        for (auto* dial : group)
+        const float y = plot.getCentreY() - st * plot.getHeight() / 96.0f;
+        g.setColour(grid.withAlpha(st == 0 ? 1.0f : 0.55f));
+        g.drawHorizontalLine(juce::roundToInt(y), plot.getX(), plot.getRight());
+        g.setColour(text);
+        g.drawText(juce::String(st), 0, juce::roundToInt(y) - 5, 18, 10, juce::Justification::centredRight);
+    }
+    for (float ms : {0.0f, 100.0f, 1000.0f, 12000.0f})
+    {
+        g.setColour(grid.withAlpha(0.55f));
+        g.drawVerticalLine(juce::roundToInt(historyX(ms)), plot.getY(), plot.getBottom());
+    }
+    g.saveState();
+    g.reduceClipRegion(plot.getSmallestIntegerContainer());
+    for (int i = 0; i < visibleFrame.count; ++i)
+    {
+        const auto& grain = visibleFrame.grains[static_cast<std::size_t>(i)];
+        const float width = juce::jlimit(8.0f, 32.0f, grain.lengthMs * 0.064f);
+        const float x = juce::jlimit(plot.getX() + width * 0.5f, plot.getRight() - width * 0.5f, historyX(grain.delayMs));
+        const float y = juce::jlimit(plot.getY() + 7.0f, plot.getBottom() - 4.0f, plot.getCentreY() - grain.pitch * plot.getHeight() / 96.0f);
+        const auto colour = grain.reverse > 0.5f ? reverse : forward;
+        juce::Path envelope;
+        for (int j = 0; j <= 12; ++j)
         {
-            dimControl(dial->slider, enabled);
-            dimControl(dial->label, enabled);
+            const float t = j / 12.0f;
+            const float h = (j == 0 || j == 12) ? 0.0f : std::pow(std::max(0.0f, std::sin(3.14159265f * t)), std::pow(10.0f, 1.0f - 2.0f * grain.shape));
+            const float px = x - width * 0.5f + width * t;
+            if (j == 0) envelope.startNewSubPath(px, y + 3.0f);
+            else envelope.lineTo(px, y + 3.0f - h * 7.0f);
         }
-    };
-    dimDials(compressorDials, compPowerButton.getToggleState());
-    dimDials(compAdvancedDials, compPowerButton.getToggleState());
-    dimDials(compCharacterDials, compPowerButton.getToggleState());
-    dimControl(compRmsButton, compPowerButton.getToggleState());
-    dimControl(compAutoButton, compPowerButton.getToggleState());
-    dimControl(compAutoReleaseButton, compPowerButton.getToggleState());
-    dimControl(compExternalButton, compPowerButton.getToggleState());
-    const auto detectionCaption = compRmsButton.getToggleState() ? "RMS" : "PEAK";
-    if (compRmsButton.getButtonText() != detectionCaption) compRmsButton.setButtonText(detectionCaption);
-    const bool listenAvailable = !presetBrowserOpen && isShowing() && bypassButton.getToggleState()
-        && ((fxView == FxView::compressor && compPowerButton.getToggleState())
-            || (fxView == FxView::expander && expPowerButton.getToggleState()));
-    const bool deltaAvailable = !presetBrowserOpen && isShowing() && bypassButton.getToggleState();
-    auto requestedMonitor = processor.getSidechainAudition();
-    const bool listening = requestedMonitor == dynamis::AuditionSource::compressor
-        || requestedMonitor == dynamis::AuditionSource::expander;
-    if ((listening && !listenAvailable) || (requestedMonitor == dynamis::AuditionSource::delta && !deltaAvailable))
-    {
-        processor.setSidechainAudition(dynamis::AuditionSource::off);
-        requestedMonitor = dynamis::AuditionSource::off;
+        envelope.closeSubPath();
+        g.setColour(colour.withAlpha((0.35f + 0.55f * juce::jlimit(0.0f, 1.0f, grain.amplitude)) * (0.45f + 0.55f * holdTicks / 12.0f)));
+        g.fillPath(envelope);
+        g.setColour(colour.withAlpha(0.5f + 0.5f * holdTicks / 12.0f));
+        g.strokePath(envelope, juce::PathStrokeType(1.0f));
     }
-    sidechainListenButton.setEnabled(listenAvailable);
-    sidechainListenButton.setToggleState(listenAvailable && (requestedMonitor == dynamis::AuditionSource::compressor
-        || requestedMonitor == dynamis::AuditionSource::expander), juce::dontSendNotification);
-    deltaButton.setEnabled(deltaAvailable);
-    deltaButton.setToggleState(deltaAvailable && requestedMonitor == dynamis::AuditionSource::delta, juce::dontSendNotification);
-    for (size_t i = 0; i < expanderDials.size(); ++i)
-    {
-        const bool lit = expPowerButton.getToggleState() && (i != 1 || !expGateButton.getToggleState());
-        dimControl(expanderDials[i]->slider, lit);
-        dimControl(expanderDials[i]->label, lit);
-    }
-    dimControl(expGateButton, expPowerButton.getToggleState());
-    dimControl(expExternalButton, expPowerButton.getToggleState());
-    dimControl(expRmsButton, expPowerButton.getToggleState());
-    dimControl(expAutoReleaseButton, expPowerButton.getToggleState());
-    const bool kneeActive = expPowerButton.getToggleState() && !expGateButton.getToggleState();
-    dimControl(expKneeHeading, kneeActive);
-    for (auto& radio : expKneeRadios) dimControl(radio, kneeActive);
-    const auto expDetectionCaption = expRmsButton.getToggleState() ? "RMS" : "PEAK";
-    if (expRmsButton.getButtonText() != expDetectionCaption) expRmsButton.setButtonText(expDetectionCaption);
-    dimDials(expDetectorDials, expPowerButton.getToggleState());
-    dimDials(limiterDials, limPowerButton.getToggleState());
-    dimControl(limAutoButton, limPowerButton.getToggleState());
-    const bool limOn = limPowerButton.getToggleState();
-    dimControl(limLookaheadHeading, limOn);
-    dimControl(limOversamplingHeading, limOn);
-    for (auto& radio : limLookaheadRadios) dimControl(radio, limOn);
-    for (auto& radio : limOversamplingRadios) dimControl(radio, limOn);
-    dimControl(limTruePeakButton, limOn);
-    dimDials(mbCrossDials, mbPowerButton.getToggleState());
-    dimControl(mbSlopeBox, mbPowerButton.getToggleState());
-    dimControl(mbHighSlopeBox, mbPowerButton.getToggleState());
-    const bool anySolo = std::any_of(mbSoloButtons.begin(), mbSoloButtons.end(),
-        [](const auto& button) { return button.getToggleState(); });
-    for (size_t band = 0; band < dynamis::bandCount; ++band)
-    {
-        const bool mbOn = mbPowerButton.getToggleState();
-        const bool soloed = mbSoloButtons[band].getToggleState();
-        dimDials(mbBandDials[band], mbOn && (mbBandPowerButtons[band].getToggleState() || soloed)
-            && (!anySolo || soloed));
-        const bool bandProcessing = mbOn && (mbBandPowerButtons[band].getToggleState() || soloed) && (!anySolo || soloed);
-        dimControl(mbMixDials[band]->slider, bandProcessing);
-        dimControl(mbMixDials[band]->label, bandProcessing);
-        dimControl(mbModeBoxes[band], bandProcessing);
-        dimControl(mbLinkBoxes[band], bandProcessing);
-        dimControl(mbRmsButtons[band], bandProcessing);
-        dimControl(mbAutoReleaseButtons[band], bandProcessing);
-        dimControl(mbBandPowerButtons[band], mbOn);
-        dimControl(mbSoloButtons[band], mbOn);
-    }
-    if (!presetBrowserOpen && isShowing())
-    {
-        const bool graphActive = selectedFxDisplayActive();
-        const bool displayChanged = graphWasActive != graphActive;
-        graphWasActive = graphActive;
-        if (fxView == FxView::multiband)
-        {
-            if (graphActive || displayChanged)
-            {
-                repaint(getLocalArea(&content, juce::Rectangle<int>(18, 62, 146, 90)));
-                repaint(getLocalArea(&content, juce::Rectangle<int>(170, 62, 654, 21)));
-            }
-        }
-        else
-        {
-            // Shared input/output meters continue, but a sleeping effect's
-            // plot and reduction display do not need periodic repainting.
-            const auto area = graphActive || displayChanged ? juce::Rectangle<int>(18, 62, 344, 170)
-                : juce::Rectangle<int>(214, 62, 148, 170);
-            repaint(getLocalArea(&content, area));
-        }
-    }
+    g.restoreState();
+    g.setColour(text);
+    g.drawText("12 s", 21, 94, 24, 10, juce::Justification::centredLeft);
+    g.drawText("1 s", juce::roundToInt(historyX(1000.0f)) - 10, 94, 20, 10, juce::Justification::centred);
+    g.drawText("Now", getWidth() - 35, 94, 31, 10, juce::Justification::centredRight);
+    g.setColour(forward); g.drawText("FWD", 4, 111, 27, 11, juce::Justification::centredLeft);
+    g.setColour(reverse); g.drawText("REV", 34, 111, 27, 11, juce::Justification::centredLeft);
+    g.setColour(text); g.drawText(juce::String(frame.activeCount) + " ACTIVE", 62, 111, getWidth() - 65, 11, juce::Justification::centredRight);
+}
+
+void TransformAudioProcessorEditor::timerCallback()
+{
     processor.serviceComponentTheme();
     if (observedThemeRevision != processor.componentThemeRevision())
     {
         refreshComponentTheme();
         if (componentThemeEditor != nullptr) componentThemeEditor->refresh(true);
     }
-
-    if (componentThemeEditor != nullptr)
-        componentThemeEditor->setExternalDialogActive(presetChooserActive || presetOverwriteWindow != nullptr
-            || presetDeleteWindow != nullptr || presetFolderNameWindow != nullptr
-            || (sequencerPanel != nullptr && sequencerPanel->isSequenceChooserActive()));
-    if (zoomReady && processor.getInstanceZoom() != juce::jlimit(75, 300, juce::roundToInt(100.0f * getWidth() / designWidth)))
-        setZoomPercent(processor.getInstanceZoom());
+    if (grainDisplay.isShowing()) grainDisplay.tick(processor);
+    if (componentThemeEditor != nullptr) componentThemeEditor->setExternalDialogActive(presetChooserActive || presetOverwriteWindow != nullptr || presetDeleteWindow != nullptr || presetFolderNameWindow != nullptr || (sequencerPanel != nullptr && sequencerPanel->isSequenceChooserActive()));
     if (midiLearnOverlay != nullptr && midiLearnOverlay->isVisible()) midiLearnOverlay->refresh();
+    if (deEssMeter.isVisible()) deEssMeter.setReduction(processor.getDeEssReductionDb());
+    if (channelMeter.isVisible()) channelMeter.setReduction(processor.getChannelReductionDb());
     const bool leftKeyDown = isShowing()
         && juce::KeyPress::isKeyCurrentlyDown(juce::KeyPress::leftKey);
     const bool rightKeyDown = isShowing()
@@ -7145,6 +7307,9 @@ void DynamisAudioProcessorEditor::timerCallback()
     previousPresetKeyDown = leftKeyDown;
     nextPresetKeyDown = rightKeyDown;
 
+    if (selectedModule != static_cast<int>(transform::modules::Id::tune))
+        updateTunerDisplay();
+    updateModuleStatus();
     updateSequencerTargetHighlights();
     if (sequencerOpen && sequencerPanel != nullptr)
         sequencerPanel->timerTick();
@@ -7153,7 +7318,7 @@ void DynamisAudioProcessorEditor::timerCallback()
     const auto processorPresetFile = processor.getCurrentPresetFile();
     if (processorPresetFile != currentPresetFile)
     {
-        const auto root = DynamisAudioProcessor::getPresetsDirectory();
+        const auto root = TransformAudioProcessor::getPresetsDirectory();
         const auto parent = processorPresetFile.getParentDirectory();
         if (processorPresetFile != juce::File()
             && (parent == root || parent.isAChildOf(root)))
@@ -7169,10 +7334,15 @@ void DynamisAudioProcessorEditor::timerCallback()
             updatePresetNavigationDisplay();
     }
 
-    const int currentWidth = getWidth();
-    if (currentWidth != observedEditorWidth)
+    // Host project restoration can occur while this editor is already open.
+    const int currentZoom = juce::roundToInt(100.0f * getWidth() / designWidth);
+    if (processor.getEditorZoomPercent() != currentZoom)
+        setZoomPercent(processor.getEditorZoomPercent());
+    const double currentTheme = themeDial != nullptr
+        ? themeDial->slider.getValue() : 50.0;
+    if (std::abs(currentTheme - observedThemeValue) > 0.0001)
     {
-        observedEditorWidth = currentWidth;
+        observedThemeValue = currentTheme;
         stableSettingsTicks = 0;
         settingsDirty = true;
     }
@@ -7184,14 +7354,20 @@ void DynamisAudioProcessorEditor::timerCallback()
     }
 }
 
-void DynamisAudioProcessorEditor::saveInterfaceSettings() const
+void TransformAudioProcessorEditor::saveInterfaceSettings(bool setZoomDefault) const
 {
-    const auto directory = DynamisAudioProcessor::getSettingsDirectory();
+    const auto directory = TransformAudioProcessor::getSettingsDirectory();
     if (! directory.isDirectory() && directory.createDirectory().failed())
         return;
+    // Other GUI preference writes must never change the default zoom.
+    const int scalePercent = setZoomDefault ? processor.getEditorZoomPercent()
+                                           : loadInterfaceSettings().scalePercent;
+    const double themePercent = processor.componentPalette().themePercent.value_or(50.0);
     juce::String text;
-    text << "; Dynamis interface settings\r\n"
+    text << "; Transform interface settings\r\n"
          << "[GUI]\r\n"
+         << "ScalePercent=" << scalePercent << "\r\n"
+         << "ThemePercent=" << juce::String(themePercent, 1) << "\r\n"
          << "SequencerOpen=" << (sequencerOpen ? 1 : 0) << "\r\n"
          << "SequencerAnimate="
          << (sequencerPanel != nullptr && sequencerPanel->getAnimate()

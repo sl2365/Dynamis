@@ -1,7 +1,7 @@
 #pragma once
 #include "ThemePalette.h"
 
-// One per Template module/installation, not one per processor or project.
+// One per Transform module/installation, not one per processor or project.
 // The first processor creates it; after construction only GUI/message-thread
 // code reads or changes it. It holds no graphics resources, timers or audio state.
 namespace templateTheme

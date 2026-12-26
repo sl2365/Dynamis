@@ -1,263 +1,516 @@
-# Dynamis — Changelog
+# Transform Changelog
 
-## v1.30.8 — 2026-12-24
+## 1.48.0 — Template v0.1.80 sequencer, Gate and complete global themes — 17 December 2026
 
-- Correct the MBC band gain tooltip to “MAKEUP GAIN | Gain applied to this band after compression.” Rename the COMP MAKEUP header to GAIN and match its tooltip title to MAKEUP GAIN, preserving the original description. Keep automatic makeup behaviour, parameters, layout grid and other tooltips unchanged.
+- Transfer Template's three-bank sequencer and shared panel geometry, bank power and Sine defaults, per-target Depth/Phase, exclusive ownership and Keep/Move transfer, independent Gate clock and coherent markers.
+- Add 1–100 ms GT ATT/GT REL and the exact two-stage S-shaped route envelopes, smooth outgoing route fades, dimming and consistent USER/arrow rendering. Preserve the ten effect engines and their existing controls and 8 px module power LEDs.
+- Preserve all 138 original target choices and append 14 shared destinations (152 total). Adopt the Template compatible-state loader, schema 10, and verified schema 9 compatibility; preserve per-instance MIDI/zoom/module state and factory-complete INIT without overwriting existing files.
+- Adopt Template's full-range artwork/gradient blend, outline-free 7 px bar, Hide Bar and fixed bank colours; prefer Resources/background.png, with existing JPEG fallback.
+- Use Simulant's complete global active-theme store, including named association, all colours, THEME position and Hide Bar; named files only change on explicit Save. Restore the active theme for new instances and after host restart.
+- Retain the user's current README layout and update applicable guidance. Source comparison and standalone shared sequencer/Gate tests passed; Windows/JUCE build and DAW validation outstanding.
 
-## v1.30.7 — 2026-12-24
+## 1.47.6 — FX power LED size — 12 December 2026
 
-- Centre the EXP KNEE radio column on the sixth COMP-grid position. In each MBC band, rename MAKEUP to GAIN with full help “MAKE UP GAIN | Gain applied to this band after compression.” Align ATT below THR, REL below RATIO and GAIN below MIX; retain the full release readout width using space beneath KNEE. No DSP, parameter ID, MIDI Learn or other tooltip changes.
+- Reduce all ten effect-tab power LEDs from 9 px to 8 px using one shared diameter for drawing and hit-testing. Preserve tab geometry, fonts, colours, glow and power behaviour. No DSP or state schema changes.
 
-## v1.30.6 — 2026-12-24
+## 1.47.5 — GRAIN sync heading, triplets and full help names — 12 December 2026
 
-- Align all ten EXP knobs with the COMP grid, including the original knob size and row/column pitches. Match PEAK/RMS and EXT SC positions to COMP, and put GATE directly to their right. Replace the KNEE dropdown with a vertical Off / 3 / 6 / 12 dB radio column on the right, dimmed when EXP is off or GATE is active. Preserve choice indices, full tooltips, automation, MIDI Learn, preset compatibility and DSP.
+- Give the S heading explicit padding-free bounds and disable horizontal compression. Measure full GRAIN captions including their drag marker and reserve sufficient space at native font size.
+- Add all six triplet DENSITY divisions interleaved with the existing straight divisions; retain the quarter-note default and separate free rate. Update host and editor text conversion and schema to 9 without migration.
+- Use full parameter names in knob/label help, including POSITION, FEEDBACK, LOW CUT, HIGH CUT, variation names and DENSITY SYNC; expand abbreviated rotary help names elsewhere without changing their visible captions.
 
-## v1.30.5 — 2026-12-24
+## 1.47.4 — GRAIN density sync and glide — 12 December 2026
 
-- Arrange LMTR THRESH and CEILING in the upper grid row, with REL, LINK and HOLD in the lower row. Shift the complete limiter controls 20 design pixels right, retaining the established knob size and grid spacing, vertical radio geometry and the REL Automatic Release button alignment. Reduce True Peak button width from 65 to 34 px. No changes to DSP, parameters, MIDI Learn or tooltips.
+- Replace the SYNC rotary with an 8 px orange S LED beside DENSITY; retain separate saved free-rate and clock-division settings, with the existing six divisions.
+- Add bipolar GLIDE (-24 to 24 st) above SNAP. Bend pitch during each new grain using bounded source history and a cached rate multiplier; zero retains the previous constant-pitch processing.
+- Append density division and GLIDE sequencer targets 137–138; sync remains target 134 as a boolean. Increment development schema to 8 without migration. Keep the display, other control pairs and unrelated modules unchanged.
 
-## v1.30.4 — 2026-12-24
+## 1.47.3 — GRAIN activity visibility and paired layout — 12 December 2026
 
-- Arrange LMTR Lookahead and Oversampling as two independent vertical radio columns, using the shared compact radio row heights and heading alignment. Position the five full-size limiter knobs on two rows of the original Compressor grid and keep True Peak beneath Oversampling. No change to parameter bindings, MIDI Learn, tooltips, selector states or DSP.
-- Record the permanent vertical-only radio layout standard in AGENTS.md.
+- Retain actual short-grain onsets between requested snapshots and briefly hold visible grain marks; show the true active count separately. Expand recent history with a fixed logarithmic axis and clearer minimum mark sizes. No audio processing changes.
+- Shorten POS, FDBK, LO CUT and HI CUT labels; arrange all twenty controls in vertical functional pairs without changing dimensions or IDs.
 
-## v1.30.3 — 2026-12-24
+## 1.47.2 — GRAIN activity and expanded controls — 12 December 2026
 
-- Remove the redundant INTERNAL/EXTERNAL SIDECHAIN status labels from COMP and EXP. Retain EXT SC, LISTEN and the existing internal fallback behaviour; explicitly describe the fallback in Expander button help.
-- Replace Limiter LOOK and OS dropdowns with separate, aligned exclusive radio rows below the existing five full-sized knobs. Keep every original choice index, attachment parameter ID, preset and host/MIDI mapping; True Peak remains an independent switch beside OS. Display the selected radio in grey when LMTR is inactive without changing the saved setting or locking the control.
-- Render all seven automatic-function A buttons with grey fill, borders and glyphs when visually disabled, including Auto Makeup, the six Automatic Release controls and inactive or unsoloed MBC bands. Preserve selected/unselected states, normal active colours, tooltips and existing MIDI Learn mappings. Draw circular MIDI Learn outlines centred on the actual A buttons.
-- No change to DSP, latency handling, preset schema or audio routing. Windows VST3 build and visual/MIDI interaction checks remain required.
+- Add a left-hand theme-responsive live grain display fed by requested lock-free audio-block snapshots.
+- Add host-tempo onset rate SYNC, interval SNAP and stereo PAN, with neutral defaults and appended targets 134–136.
+- Use two ten-column compact rows without changing rotary heights, existing label fonts or module tabs. Increment development state schema to 7.
+- Defer other proposed controls rather than overcrowding the existing panel.
 
-## v1.30.2 — 2026-12-24
+## 1.47.1 — Compiler warning fix — 12 December 2026
 
-- Remove the ORDER menu; the top-bar EXP, COMP and MBC selectors now reflect the saved signal order. Drag one caption onto another slot to swap both positions, retaining power LED state, selection and parameter bindings. Fixed rightmost LMTR is never draggable. Chevron gaps mark left-to-right signal flow; a drag preview and valid-slot outline give feedback. Releasing outside the three movable slots cancels the gesture. The existing six-order parameter and fade transitions are unchanged.
-- Move Delta Monitoring to the left of the FX selector strip and enlarge its centred glyph to 17 px. Keep the complete tooltip, diagnostic sound path and monitor cancellation behaviour unchanged. Reclaim bottom-row space for contextual help.
-- Exhaustive standalone slot-swap tests cover all six permutations, reversal, same-slot and invalid/fixed-limiter drops. Windows compilation and visual/gesture checks in the host remain required.
+- Rename the local GRAIN parameter descriptor to avoid shadowing the editor constructor parameter (MSVC C4457). No functional changes.
 
-## v1.30.1 — 2026-12-24
+## 1.47.0 — GRAIN granular resynthesis — 12 December 2026
 
-- Add global Δ (Delta Monitoring), a temporary latency-aligned dry-minus-final-processed audition, with 20 ms fades, half-amplitude output and bounded samples. Mutually exclusive with LISTEN; cancels on bypass, preset/state load, browser, hidden/closed editor and offline processing. Not stored. Normal ceiling protection does not apply to this post-limiter diagnostic monitor.
-- Add ORDER menu with all six serial arrangements of EXP, COMP and MBC; final limiter remains after global MIX, OUT and output Gate. A 10 ms fade to chain input and 10 ms fade back protects live order transitions, including interrupted requests, without duplicate processing or extra latency. New non-automatable preset/host choice defaults to historical order; prior parameter IDs and sequencer indices unchanged.
-- Disable inactive FX transfer/crossover plots and reduction display updates; capture limiter waveform only when enabled, visible and not bypassed. Shared IN/OUT meters stay live. Reset sleeping FX once rather than repeatedly and skip sleeping compressor configuration. Preserve limiter delay and existing enable fades/warm histories.
-- Existing compressor and limiter quality suites and new standalone routing/Delta suite pass at 44.1–192 kHz. Windows build, host integration, actual CPU measurement and visual verification remain required.
+- Added independent continuous granular resynthesis module after FREEZE, with 17 saved, automatable controls and sequencer targets 117–133.
+- Retained the single-row module bar, ten equal 76 px tabs, 5 px gaps, original fonts and power LED dimensions; draw module text without font fitting.
+- Added bounded grain scheduling, multirate anti-alias filtering and cached windowed-sinc playback, randomisation, envelopes, stereo distribution, feedback, filtering, gain and smoothed dry/wet mixing.
+- Incremented development state schema to 6; no migration from obsolete development states. Existing module DSP unchanged.
 
-## v1.30.0 — 2026-12-24
+## 1.46.0 — Template v0.1.57 sequencer and MIDI consistency — 12 December 2026
 
-- Replace AUTO MK with a circular A button positioned immediately beside MAKEUP; use the same measured-caption spacing, central alignment, 12 px diameter and 19 px hit area as the six Automatic Release controls. All seven have gold active borders and letters, muted yellow fills and no glow; inactive appearance and full tooltips are unchanged. Close the vacated COMP button space without moving the knob grid.
-- Final DSP optimisation: MBC shares identical static downward/upward targets between linked and independent gain envelopes, avoiding redundant level-to-dB and curve calculations; Expander shares closed-state attenuation targets after updating each separate latch. Preserve individual release histories, hold timers, detection, interpolation and metering, with no extra latency, allocations or parameter changes.
-- Compressor and limiter quality suites pass at 44.1–192 kHz. Sample-exact comparison with v0.1.29 over 1,474,560 stereo frames confirms equivalent MBC/Expander gains, meters and Expander filtered keys across live parameter and mode changes. Windows VST3 build and host/visual verification remain required.
+- Port Template’s positive DEPTH expansion, small bipolar DEPTH/OFFSET rotaries and exact 68 px spacing; centre reads 0%. Add live step value help, arrow cursor, scrolling and Shift precision in all three polarity modes.
+- Add note-triggered ONCE direction, with sorted display choices and non-wrapping playback/gate; retain Transform’s 116 targets and existing module routing.
+- Use signed MIX display, shared header placement, preset browser geometry and 46 px SEQ button with independent green 8 px power LED; panel ON is green and HOST SYNC orange. Match MIDI Map active/inactive icon colours to the preset icon.
+- Save MIDI Learn assignments in individual DAW instance state only. Ignore legacy global mapping files, isolate presets, notify the host on changes and retain lock-free audio capture. Use the shared outline-based MIDI Learn cursor.
+- Use CMake 4.5.1 at the shared tools location. Retain JUCE 9.0.4, Transform-specific module DSP and Resources. Windows build and DAW checks outstanding.
 
-## v0.1.29 — 2026-12-24
+## 1.45.0 — Shared theme, zoom and sequencer interface consistency — 8 December 2026
 
-- Standardised all six Automatic Release switches (COMP, three MBC bands, LMTR and EXP) as the same 12 px amber A LED with the full 19 px glow bounds and glyph-centred letter. Placement uses the measured REL caption width, immediately to its right and on its centre line. Removed the separate COMP/LMTR/EXP Automatic Release buttons, centred remaining limiter quality switches and closed the empty compressor button space. REL remains adjustable; knob geometry, readouts, automation IDs, preset and MIDI Learn mappings are unchanged.
-- Removed redundant EXPANDER prefixes from EXP rotary and control help titles while retaining complete descriptive names and tooltips; unchanged host parameter names.
-- Added Expander KNEE dropdown (Off / 3 / 6 / 12 dB) in the freed upper button row. Monotone cubic below-threshold transition joins the hard curve with matching slopes at both ends, preserves unity above threshold and original deep attenuation and range. Gate mode ignores KNEE; hold, hysteresis, Peak/RMS, LINK, AUTO REL and external detection remain independent. Transfer graph shows the selected knee. Width changes ramp over up to 10 ms; Off is the factory and legacy default. Saved, automatable and MIDI-learnable; no latency or additional sequencer target.
-- Standalone DSP tests at 44.1–192 kHz cover soft-knee continuity, monotonicity, endpoints, independent channels, key isolation, live changes, gate, hold and hysteresis. Compared Off and Gate audio, filtered keys and GR sample-for-sample against v0.1.28 with live changes, continued passing compressor and limiter quality tests. Windows compilation, host and visual verification remain required.
+- Port Template v0.1.41 Theme Editor verbatim: XML-only themes, recursive Load menu, associated-file Save confirmation, scaled floating window and editable hex preview.
+- Match Template zoom popup header sizing, native typography, row geometry and current zoom display; retain Transform palette and instance/default zoom storage.
+- Match MIDI Map glyph colour to the preset icon; reduce Animate, Host Sync and Bipolar LEDs to the shared 8 px diameter (ON remains 10 px).
+- Replace the cycling Gate Mode control with four vertically arranged, mutually exclusive amber radio choices without a heading; retain the existing host parameter and MIDI mapping.
+- No DSP changes. Windows build and host visual/interaction checks remain pending.
 
-## v0.1.28 — 2026-12-24
+## 1.44.1 — Component theme editor and HSL MIDI Learn exclusion — 3 December 2026
 
-- Fixed MBC Automatic Release A LED glow clipping by enlarging only its drawing bounds from 19×13 to 19×19 design pixels with the same centre as REL. Added a soft radial fade and centred the visible A glyph outline on the LED centre. Existing button diameter, knob grid, readouts, parameter IDs and full tooltips retained.
-- Confirmed that automatic release in all four effects uses REL as the base time, not as an overridden setting. REL remains visible and editable in every automatic mode.
-- Added continuous 0–100% Expander Stereo Link on the spare lower-row knob position; 100% is the factory/legacy default. Independent and linked envelopes, hold timers, hysteresis and programme histories run concurrently; partial linking blends gain in dB and ramps over 10 ms. Supports Peak/RMS, Expander/Noise Gate, internal/external keys and AUTO REL. Mono remains fully linked, including external stereo keys. No added latency.
-- Added separate Expander left/right GR and peak-hold readings; host automation, MIDI Learn and appended sequencer target 74. Existing target IDs/indices retained.
-- Standalone DSP tests cover independent and linked endpoints, partial links, dual-channel reference, warmed mode changes and mono at 44.1–192 kHz. Full-link audio, GR and filtered key compared sample-for-sample against v0.1.27 through live changes in both gate and expander modes. Windows compilation, host/PDC and visual verification remain required.
+- Ported Template v0.1.34 floating Theme Editor, 40-role palette, XML storage and independent gradient endpoints; adapted Transform-specific module controls, tuner, reduction meters and header spacing.
+- Retained Transform factory accent, sequencer HSL behaviour and existing artwork mapping.
+- Excluded HUE, SAT and LUM from MIDI Learn, including restored MIDI mappings; retained host parameters and colour reset/lock behaviour.
+- Matched shared preset and sequence chooser lifecycle for floating-window stacking.
 
-## v0.1.27 — 2026-12-24
+## 1.44.0 — Template v0.1.28 interface consistency — 1 December 2026
 
-- Added independent Expander PEAK/RMS and AUTO REL switches, aligned with the COMP button row alongside GATE and EXT SC. Both apply to Expander and Noise Gate modes with the existing linked stereo filtered key; full parameter names and tooltips, preset recall, host automation and MIDI Learn. Existing presets default to Peak/manual with unchanged response.
-- RMS uses independent 10 ms channel mean-square histories and louder-channel linking. Automatic release follows the duration of active signal, interpolating closing coefficients between approximately 0.35 and 3 times REL; attack, hold, hysteresis and range remain independent. Both options ramp over 10 ms and keep histories warm while enabled in manual/Peak mode. No added latency.
-- Replaced each MBC rectangular A switch with a circular amber-active LED containing A to the right of the REL heading, using the existing lettered status LED renderer. Parameter bindings, full tooltips, knob geometry and readouts retained.
-- Extended standalone tests for filtered Peak/RMS reference, short and sustained closing, hold, hysteresis, opening, external key, warm transitions and rapid mode changes at 44.1–192 kHz. Compared Peak/manual audio and GR against v0.1.26. Windows compilation, host and visual checks remain required.
+- Port absolute CC MIDI Learn for STEPS and GATE nudge arrow pairs; one position increment rotates one cell, with no movement during learning.
+- Match target depth colour to the theme accent and restrict LED-label hit areas to the visible span.
+- Port preset overwrite confirmation and Copy/Paste/Delete menu with Recycle Bin deletion, including editor-safe modal cleanup.
+- Preserve DSP, parameter schema, existing MIDI IDs, layout and resources. Windows and host verification pending.
 
-## v0.1.26 — 2026-12-24
+## 1.43.25 — Resize tracking compile fix — 28 November 2026
 
-- Added independent automatic release for LOW, MID and HIGH. Each has an amber-active A toggle beside its REL caption, retaining existing knob centres, readout sizes, meter placement and tooltips. Full Automatic Release names and descriptions, saved parameters, host automation and MIDI Learn; Off is the default for new and legacy presets.
-- Adaptive release uses programme demand to interpolate between faster and slower coefficients (approximately 0.35–3 times REL) with 80/250 ms programme history timing. Linked and individual channel histories remain warm in manual mode; upward and downward processing track independent demands. Automatic release switches ramp over 10 ms, without changing attack timing or adding latency.
-- Extended standalone DSP tests for short and sustained compression, upward/Both response, stereo, RMS, warm mode changes, independent band settings, automation and powered-off solo override at 44.1–192 kHz. Manual audio and meters matched v0.1.25 exactly during live changes. Existing compressor and limiter-quality tests passed. Windows compilation, host and visual checks remain required.
+- Restore editor-width tracking for the zoom information display, without changing the global default zoom on ordinary resizing. Fix MSVC C2065 in PluginEditor.cpp. Preserve all other functionality.
 
-## v0.1.25 — 2026-12-24
+## 1.43.24 — Sequencer colour lock position — 28 November 2026
 
-- Retain the selected COMP/MBC/LMTR/EXP view in processor instance state instead of only the disposable editor. Restore it when the editor is recreated, and save it in host project state. Live host-state recall synchronises an open editor; invalid/missing view metadata leaves the current selection unchanged. Sound presets cannot change the selection; new instances open on COMP.
-- Added independent band MIX rotaries: -100% dry, 0% balanced, 100% wet (factory and legacy default). Parallel processing blends the crossover band's unprocessed signal with its compression and makeup; 10 ms ramps and warm detector envelopes. Band power and solo behaviour retained, with solo overriding power but honouring the band's MIX. Gain adjustment meters reflect the local blend, excluding makeup.
-- Added three appended automation/MIDI Learn parameters and sequencer targets (71–73); existing parameter and target indices retained. Upper MBC row arranged into four evenly spaced rotaries, lower row retains wide timing/makeup readouts. Only the MBC visible threshold caption becomes THR; full tooltip, value precision, knob diameter, font and other FX layouts retained.
-- Extended standalone DSP tests for dry/partial/wet endpoints, band isolation, makeup, directions, slopes, link/detector combinations, signed meters, solo/bypass, mix automation and warm transitions at 44.1–192 kHz. Compared fully wet audio and meters sample-for-sample against v0.1.24. Windows compilation, focus/host-state behaviour and visual verification remain required.
+- Move the shared HSL padlock immediately to the right of the LUM label, keeping its size, appearance and behaviour unchanged. Trim the LUM tooltip hit area to avoid covering the button. No DSP or parameter changes.
 
-## v0.1.24 — 2026-12-24
+## 1.43.23 — Instance zoom, sequencer colour lock and waveform MIDI Learn — 28 November 2026
 
-- Added Limiter OS (Off / 2x / 4x / 8x) and independent TP switch in the existing AUTO/LOOK row, retaining all rotary dimensions and spacing. Both are saved, automatable and MIDI-learnable; full names and descriptions retained. Off defaults preserve older preset response.
-- Limiter oversampling uses linear-phase windowed-sinc interpolation, high-rate gain reduction and lookahead, and anti-alias decimation with a linked base-rate sample guard. Adds 32 host-rate samples. Timing remains in milliseconds; inactive high-rate processing sleeps and wakes through a time-aligned guarded fade.
-- TP adds post-decimation eight-phase reconstructed-peak protection with a conservative gain-variation bound, 0.2 dB reserve and smooth pre-attack/recovery. Additional delay is 16 samples plus approximately 2 ms (minimum 64 samples). Meters include the additional gain reduction; waveform/bypass/dry paths stay aligned. This is not certified true-peak measurement; independently verify important masters.
-- LOOK, OS and TP latency is additive and reported even with the limiter off or bypassed. Live quality changes may cause a discontinuity or host PDC artefacts; change with playback stopped. Preallocated all DSP storage.
-- Added dedicated standalone quality tests at 44.1–192 kHz: exact native and lookahead regression, all quality choices, delay and impulse/DC response, aligned dry and bypass paths, wake-up fade, sample ceiling, independent 16-phase reference and interrupted quality switching. Windows build, host PDC, GUI, CPU and listening checks remain required.
+- Restore the compact Dusk zoom menu geometry (75 px minimum width, 19 px rows), retaining the shared theme-coloured renderer and GUI Zoom title. Store zoom in DAW instance state; Set as Default explicitly changes the starting zoom in Settings.ini. Effect presets do not alter zoom.
+- Add a shared HUE/SAT/LUM padlock for the user default colour. Preserve the colour while locked when loading effect presets, track exact matches, and restore the actual colour with DAW state.
+- Add processor-side MIDI Learn actions for WAVEFORM and USER, independent of editor lifetime. Use the same sequence loading path for manual and CC selection; refresh the sorted USER file list and avoid repeated loads of the same item.
+- No audio DSP or parameter-layout changes. Windows compilation, host interaction and visual checks remain outstanding.
 
-## v0.1.23 — 2026-12-24
+## 1.43.22 — Zoom and sequencer dropdowns — 28 November 2026
 
-- Added optional Limiter LOOK selector (Off / 1 / 2 / 5 / 10 ms) beside AUTO, retaining the existing knob sizes and spacing. Full control name and tooltip, saved parameter, automation and MIDI Learn. Off is the factory/legacy default and preserves the zero-latency instant-attack path.
-- Added pre-peak gain ramp using a sliding minimum and moving average of the linked/independent limiter gain envelopes. Retains HOLD and AUTO release, with a final sample-peak guard and actual applied GR/peak holds; waveform input and output are aligned. Preallocated delay and amortised constant-time envelope processing.
-- Selected lookahead is reported to the host in samples and remains active even when limiter power is off, or internal/host bypass is engaged; only LOOK Off restores zero latency. All output paths share the delay. Delay selection uses warm audio history, but changing delay during playback may cause a discontinuity or host compensation artefacts; prefer stopped playback. No true-peak or oversampling yet.
-- Extended standalone tests at 44.1–192 kHz: direct sliding-window reference, pre-attack shape, all delay choices, exact Off response, stereo link, independent channel behaviour, aligned dry/processed taps, warm delay changes, ceiling automation and reset. Windows build, host PDC and GUI verification remain required.
+- Use the shared popup font and renderer with a 148 px minimum width and 22 px item height at 100% zoom. Retain the GUI Zoom heading and current theme border. Use a transparent, logo-sized button with a hand cursor and native popup dismissal; second click closes the menu.
+- Use one stepped dropdown implementation throughout, including WAVEFORM, USER and DIRECTION. Keep actual selected items visible and preserve a USER selection after refresh only if the corresponding sequence still exists.
+- No DSP or parameter changes. Windows build and actual host interaction require verification.
 
-## v0.1.22 — 2026-12-24
+## 1.43.21 — Popup theme initialisation — 26 November 2026
 
-- Added independent five-position stereo linking (0, 25, 50, 75 and 100%) for LOW, MID and HIGH, with 100% preserving the original fully linked response and older preset behaviour. Each new parameter supports host automation and MIDI Learn. Linked and independent envelopes run concurrently, with 10 ms changes and gain interpolation in dB for all compression directions and Peak/RMS.
-- Added the percentage selector in the existing lower button row of each band; shortened visible direction captions to Both, Down and Up without shortening full names or tooltips. Band knobs, meters, power LEDs and solo override are unchanged.
-- Live band meters report the larger absolute left/right gain adjustment; boost and reduction holds capture both channels independently.
-- Extended standalone tests for all directions, detector modes, link settings, mono equivalence, link automation, isolated band settings, simultaneous opposite gain directions and bypassed solos at 44.1–192 kHz; compared the fully linked response against v0.1.21. Windows host and visual verification remain required.
+- Initialise every popup LookAndFeel instance from the current theme accent rather than a stale hard-coded lilac colour. The GUI Zoom menu and sequencer popups now use the petrol green border from their first opening, including after editor recreation. No DSP or parameter changes.
 
-## v0.1.21 — 2026-12-21
+## 1.43.20 — Dark petrol green theme — 26 November 2026
 
-- Set all 22 factory display/meter role values from the supplied sl23 theme; eight differed from the previous defaults (compressor curve/threshold, expander curve/threshold, limiter output/ceiling, crossover lines and peak-hold highlight). Unrelated colour roles, Right Gradient Top, bottom gradient, THEME position and Hide Bar defaults remain unchanged. Existing saved themes are not overwritten.
-- Added independent Low/Mid and Mid/High slope dropdowns in the existing MBC crossover panel. Upper LINK follows the lower slope by default; independent choices are 6, 12 and 24 dB/octave. Full control names and units retained in tooltips/host parameters. Existing mbSlope ID and raw choice indices are preserved as the lower slope; the appended upper parameter defaults to LINK, retaining previous preset and automation behaviour.
-- Generalised three-band phase compensation to all nine slope pairs with separate filter histories and 30 ms crossfades. The legacy 6/6 split and linked slope responses remain sample-exact, and steeper choices retain the documented minimum-phase parallel-mixing caveat. No new knob layout, DSP in other effects or added sample latency.
-- Extended standalone tests for all nine combinations, independent slope selectivity, interrupted transitions, bypassed solos and return to legacy reconstruction at 44.1–192 kHz. Compared matched-slope DSP with v0.1.20 under live changes and verified all supplied theme role values.
+- Use wallpaper-sampled dark petrol green RGB 12, 67, 70 (#0C4346) for the panel surrounds, colour bar, popup menu borders and README release/download badge. Preserve all other GUI and DSP behaviour.
 
-## v0.1.20 — 2026-12-21
+## 1.43.19 — Green theme — 26 November 2026
 
-- Added dedicated Theme Editor roles for display panels, backgrounds, grids and text; independent Compressor/Expander curves and thresholds, Limiter input/output waveform and ceiling, MBC low/mid/high regions and crossover lines, meter background and peak-hold highlight. Existing LED colour roles retained; display and meter roles are excluded from generic control colour remapping. Older theme files missing these roles use factory defaults.
-- Changed only the factory Right Gradient Top / colour-bar colour to #51416F; bottom gradient and all other existing role defaults retained. Existing saved theme values are not overwritten.
-- Left-aligned L/R numerical readouts to the first LED column of each IN/GR/OUT stereo meter pair, preserving font, values and geometry.
-- Added temporary LISTEN above each COMP/EXP transfer display to audition its actual filtered sidechain signal. 20 ms crossfades, OUT adjustment, nominal -6 dB monitoring attenuation, mono fold-down and a sample cap before final limiting. Normal DSP continues in the background; no new saved parameters or MIDI Learn mapping for this temporary monitor. Cancels on page changes, preset/host state recall, bypass, hidden/closed editor and host-signalled offline rendering.
-- Extended standalone tests for identical filtered keys, isolation when off, source changes, monitor level, mono fold-down, rapid toggles and reset at 44.1–192 kHz; checked all 64 theme-role bindings. Windows host and visual tests remain required.
+- Replace the violet-blue theme accent with wallpaper-sampled dark green RGB 49, 96, 64 (#316040) for both panel surrounds, the colour bar and popup menu borders. Match the README release/download badge to the same colour. Preserve theme transitions, sequencer colours, control layouts and DSP.
 
-## v0.1.19 — 2026-12-21
+## 1.43.18 — PNG logo — 26 November 2026
 
-- Added Compressor AUTO REL: programme-dependent recovery based on the depth and duration of detector gain-reduction demand, ranging between approximately 0.35× and 3× REL. Attack timing, threshold, ratio and knee are unchanged. Stereo link retains shared history when fully linked and separate histories when independent.
-- Automatic release works with Peak/RMS and internal/external sidechain detection. The history remains warm in manual mode and transitions are smoothed; manual release stays exact and is the default for INIT and previous presets.
-- Renamed the visible Compressor automatic makeup caption to AUTO MK to distinguish it from AUTO REL; retained its full tooltip, parameter ID and functionality. Both switches fit in the existing Compressor header row without changing rotary dimensions, other views or editor size. New appended parameter supports host automation, MIDI Learn and saved state.
-- Extended standalone tests for brief/sustained release behaviour, unaltered attack, stereo/mono linkage, live mode switches and bounded recovery at 44.1–192 kHz; compared manual-mode gain sample-for-sample with v0.1.18 under Peak/RMS and stereo-link automation.
+- Replace the required SVG logo with `Resources/logo.png`, embedded at build time and decoded into an editor-owned drawable. Preserve logo placement, aspect ratio, transparency and GUI Zoom interaction. Retain zoom access via a text fallback if image decoding fails. No DSP or parameter changes.
 
-## v0.1.18 — 2026-12-21
+## 1.43.17 — Compact knob alignment — 26 November 2026
 
-- Added an independent RMS switch to each LOW, MID and HIGH band. Off retains the exact existing Peak detector; On uses the main compressor’s 10 ms exponentially averaged mean-square detector response. Both channels maintain separate histories, and the greater detector level drives the stereo-linked gain.
-- Applied the detector selection to downward, upward and combined compression. RMS histories remain warm in Peak mode; detector changes ramp over 10 ms without resetting attack/release state. Existing band power, solo override, slopes, signed adjustment metering and other FX DSP remain unchanged.
-- Placed RMS alongside SOLO in each band’s bottom row, retaining the 96 px compression-direction dropdown, all knob dimensions, full tooltips and green band power LEDs. Added three appended automation/MIDI Learn parameters, defaulting to Peak in INIT and previous presets.
-- Extended standalone DSP tests for comparison against the full-band RMS detector, independent band selection, all compression directions, stereo linkage, ratio-neutral response, warm detector transitions and solo override at 44.1–192 kHz.
+- Align HARMONY and VOCODER compact knob rows with FREEZE at y=103 and 169; retain horizontal positions, panel geometry and fonts. Match HARMONY value-box height to FREEZE for consistent rotary and readout alignment.
+- Use the theme accent #6060C0 for the README release download badge. No DSP or parameter changes.
 
-## v0.1.17 — 2026-12-21
+## 1.43.16 — FREEZE panel spacing — 26 November 2026
 
-- Replaced each MBC BYP button with a green 8 px Power LED to the left of its band heading, using the shared SEQ colour and circular hit area. Power On means band compression and makeup enabled. Power Off retains the band frequencies; solo temporarily overrides Off and clearing solo restores it. Retained the original inverted Bypass parameter IDs, host automation and MIDI Learn mappings for compatibility.
-- Centred the remaining SOLO button and widened compression-direction dropdown on each band; preserved existing knob layouts, values, full tooltip names and the cyan MBC master power indicator.
-- Added a shared MBC crossover slope dropdown: original phase-neutral 6 dB/oct (default), 12 dB/oct LR2 or 24 dB/oct LR4, with phase compensation across the three bands, 30 ms order transitions and existing smoothed frequencies. Steeper slopes reconstruct flat magnitude but rotate phase; use the original slope for phase-neutral parallel mixing.
-- Added slope automation, MIDI Learn and saved state; extended standalone tests for exact legacy reconstruction, LR flat magnitude, selectivity, solo override and interrupted slope transitions at 44.1–192 kHz.
+- Equalise both FREEZE selector panels at 116 px; retain the 6 px gaps and recenter the existing two-row knob grid within the remaining 574 px panel. No DSP or parameter changes.
 
-## v0.1.16 — 2026-12-21
+## 1.43.15 — FREEZE selector layout — 26 November 2026
 
-- Added independent Downward, Upward and Both modes to each multiband compressor via compact alphabetically sorted dropdowns. Downward remains the exact original default; existing parameters and saved choice IDs are retained.
-- Upward compression uses the shared threshold, ratio, knee and timing controls, with a 24 dB automatic boost cap, a low-level fade and 10 ms mode transitions. Both combines upward and downward gain around the same threshold.
-- MBC segmented meters now identify automatic boost and attenuation with the existing signal/reduction theme colours and independent timed peak holds. Existing bypass/solo precedence, control sizes, full tooltips and other FX views remain unchanged.
-- Added automation and MIDI Learn for the three mode choices, plus standalone tests of upward curves, combined response, exact downward regression, live mode changes, signed metering and solo/bypass interaction at 44.1–192 kHz.
+- Group ALGORITHM with DIRECTION and MODE with VOICES; align headings, radio rows and LED/text columns.
+- Show VOICES only in Micro-loop MIDI mode, retaining the selected voice mode when hidden. DSP and parameter definitions unchanged.
 
-## v0.1.15 — 2026-12-21
+## 1.43.14 — Micro-loop voice modes and interface refinement — 26 November 2026
 
-- Added independent peak-hold markers on every stereo IN/GR/OUT meter and each multiband GR meter; hold for 1.5 seconds then fall at 24 dB/s. Higher peaks refresh the marker, held overloads retain red indication and GR captures intra-block maxima. Existing live bars, numeric readouts and meter geometry remain unchanged.
-- Fixed MBC solo precedence: a soloed band temporarily ignores its bypass setting, enabling its compression and makeup while excluding unsoloed bands. Clearing solo restores the unchanged bypass state; existing 10 ms transitions retained.
-- Extended standalone tests for timed holds, all solo combinations, bypass override/restoration and routing transitions at 44.1–192 kHz.
+- Added last-note-priority Mono and Legato Micro-loop MIDI voice modes and sequencer/MIDI-learnable GLIDE (0–500 ms). Poly remains the default.
+- Moved FREQ SYNC beneath DELAY and tidied SIDEBAND spacing.
+- Reformatted README into shorter paragraphs and module-specific sections.
+- Retained existing PITCH algorithms and control availability.
 
-## v0.1.14 — 2026-12-21
+## 1.43.13 — Enable module randomisation — 26 November 2026
 
-- Added independent BYP and SOLO controls for LOW, MID and HIGH bands: bypass retains the band signal without compression/makeup, and multiple solos can audition their combined crossover outputs. The controls default to Off and preserve the existing multiband response.
-- Added 10 ms smoothed band routing transitions, neutral exact reconstruction and gain reduction metering that reflects band bypass/solo states. Global MIX and the remaining processing chain are unchanged.
-- Added automation, MIDI Learn and preset/host state for all six buttons; retained full tooltip names and existing knob sizes/readouts, crossover display and meter dimensions.
-- Added standalone tests for bypass, all eight solo combinations, per-band makeup, routing transitions and unity restoration at 44.1–192 kHz.
+- Enable the reserved main Randomise button and generate new values for the selected module’s visible, enabled rotary parameters using their actual parameter ranges and host gestures. Preserve power/modes, inactive harmony voices, MIX/OUT, gain staging, tuning reference, noise gate, MIDI mappings, saved presets and sequencer settings; limit random feedback, voice levels, EQ boosts and blend.
+- All DSP and unrelated GUI remain unchanged.
 
-## v0.1.13 — 2026-12-21
+## 1.43.12 — Alternator and relative frequency shift — 26 November 2026
 
-- Added independent Expander/Noise Gate detector highpass, lowpass and external sidechain selection using the existing host bus. Detector filtering is independent of the Compressor and does not filter the audible signal. Both filters and external selection are neutral/off by default.
-- Added the two continuous detector targets at the end of the sequencer list and host automation/MIDI Learn for all three new parameters. A silent active external key remains valid; a disabled bus falls back to internal detection.
-- Arranged Expander controls in two rows with 88 px value fields, header GATE/EXT SC buttons and source status. Kept all four main selectors, full tooltip names and other FX layouts unchanged.
-- Extended standalone tests for neutral response, both detector filters, separate key and main input, gate/expansion response and parameter transitions at 44.1–192 kHz.
+- Add an optional PITCH Alternator engine using alternating positive/negative manual pitch ratios and pitch-aligned overlapping grains.
+- Add FREQ RELATIVE selector and independent SHIFT percentage (±200% of detected fundamental); retains fixed-Hz SHIFT separately. MIDI Learn and sequencer target registration included.
+- Match the off-state Randomise, MIDI Learn and SEQ foreground colour to the knob-label grey. Randomise remains reserved and disabled.
+- FREEZE and other engines unchanged.
 
-## v0.1.12 — 2026-12-21
+## 1.43.11 — Micro-loop sound refinement — 26 November 2026
 
-- Restored full FX selector help names independently of abbreviated captions; each selector and its embedded power LED share the same full module name and audio-function description. No DSP, layout or control behaviour changes.
+- Replace linear seam correction with a smooth overlapping periodic waveform, cubic interpolation and frequency-aware periodic smoothing. Improve capture selection around POSITION using energy and endpoint matching; wait for useful transient audio.
+- Smooth pitch/formant/SMOOTH changes, lengthen Live capture crossfades and shape note envelopes. Remove DC before each voice envelope. Cache stable cycles incrementally to reduce held-note processing costs; no new parameters or reported latency.
+- Granular and Shaker remain sample-exact in standalone comparisons. All four sample rates, mono/stereo integration, extreme control changes and targeted sanitizer checks passed. Windows VST3 build, listening quality and PHI CPU remain unverified.
 
-## v0.1.11 — 2026-12-21
+## 1.43.10 — MIDI Learn and bypass separation — 26 November 2026
 
-- Reduced all four FX selector buttons to equal 60 × 26 px dimensions with 4 px gaps; shortened captions to COMP, MBC, LMTR and EXP. Independent cyan power LEDs and existing view behaviour retained.
-- Added limiter LINK (0–100%), HOLD (0–100 ms) and AUTO adaptive release, with matched rotary size and spacing. Default values retain the original zero-latency, linked manual limiter.
-- Maintained independent and linked gain envelopes to support smoothed link automation while preserving the sample-peak ceiling; stereo GR meters now show each channel’s applied reduction. AUTO transitions are smoothed, and HOLD never prevents gain reduction from increasing on a new peak.
-- Added automation/MIDI Learn and appended LINK/HOLD sequencer target IDs without changing earlier IDs.
-- Standalone tests cover original limiter regression, independent and intermediate link, mono, hold timing, adaptive release, changing parameters and ceiling safety at 44.1–192 kHz.
+- Keep the existing internal power parameter ID and state, but do not advertise it as the native VST3 bypass flag. JUCE supplies a separate native host bypass; both existing processing callbacks capture MIDI CCs before processing or early return. Native bypass still depends on the host delivering callbacks and MIDI.
+- Retain existing DSP, MIDI mapping storage and CC capture implementation. Host parameter display name is Internal Bypass.
+- Update reusable AGENTS.md and README. Windows compilation and actual PHI bypass/CC routing require verification.
 
-## v0.1.10 — 2026-12-21
+## 1.43.9 — Creative FREEZE algorithms — 26 November 2026
 
-- Reorganised the editor into four independent top-row FX selectors (COMPRESSOR, MBC, LIMITER, EXPANDER), each with its own clickable cyan enable LED. Only the selected effect controls are visible; MIX/OUT stay in place and routing is unchanged.
-- Removed the Compressor ADV and display sub-tabs; the Compressor view now holds all controls on two rows. The Limiter always shows its waveform and the Expander its own curve.
-- Widened knob readout fields, particularly the Expander, with unchanged font and units and no horizontal fitting/ellipsis. Limiter uses the same rotary size and spacing as Compressor.
-- Added compressor-only DRIVE, PUNCH and BLEND: soft saturation, transient-dependent reduction relief and local parallel compression. Neutral-by-default, smoothed, and independently automatable with MIDI Learn/sequencer targets appended after existing choices.
-- Added standalone tests for neutral character, transient relief, continuous saturation and parallel blend at 44.1–192 kHz.
+- Add Micro-loop pitched waveform capture and audio-driven Shaker percussion, selectable alongside the original Granular algorithm.
+- Add FORMANT, ATTACK and RELEASE as continuous targets; new algorithm choice uses the standard radio controls and MIDI Learn registration.
+- Arrange FREEZE in three panels with compact two-row knobs; dim inapplicable controls.
+- Use the existing capture storage and preallocated per-voice waveform tables. No additional reported latency. Algorithm changes reset the capture.
 
-## v0.1.9 — 2026-12-21
+## 1.43.8 — Muted MIDI socket icon — 26 November 2026
 
-- Fixed MSVC C2589 errors in both compressor automatic makeup gain cap calculations by using JUCE’s macro-safe minimum helper. No DSP or GUI behaviour changes.
+- Use the same grey as the knob labels for the MIDI socket in both states. Leave the vector geometry, button styling, MIDI Learn implementation and DSP unchanged.
+- Update the reusable AGENTS.md MIDI Learn instructions.
 
-## v0.1.8 — 2026-12-21
+## 1.43.7 — Crisp MIDI Learn icon — 26 November 2026
 
-- Added ADV controls for the main compressor: Peak/RMS detection, detector-only highpass/lowpass filtering, continuous stereo linking, automatic makeup, and an optional mono/stereo external sidechain input bus.
-- Retained the original peak compressor response at the default settings; the multiband compressor and expander DSP are unchanged. New options default to Peak, fully linked, internal detection, both filters Off and automatic makeup Off.
-- Compressor GR meters now report independent left/right reductions when stereo link is reduced; mono signals are linked. Smoothed detector/filter controls and makeup; manual makeup remains a trim with a total 24 dB cap.
-- Added three continuous modulation/MIDI Learn targets and automation/MIDI Learn for the three option buttons. Existing parameter and sequencer target indices retained.
-- Shared the compressor and limiter rotary size and 77 × 73 px grid pitch; aligned limiter THRESH, CEILING and REL in two columns.
-- Extended standalone tests for neutral-setting regression, RMS, linking, filters, key-driven detection and automatic makeup; host sidechain routing and GUI testing remain required.
+- Replace the embedded raster MIDI socket with a directly rendered vector outline and five larger pin dots. Preserve the 26 px button, white icon, position and existing on/off styling. No image cache or persistent artwork object.
+- No changes to MIDI mappings, DSP or controls. Windows visual verification outstanding.
 
-## v0.1.7 — 2026-12-21
+## 1.43.6 — MIDI Learn and mouse gesture refinement — 26 November 2026
 
-- Removed magnetic detents from all continuous rotaries, including MIX, OUT, browser MIX and sequencer DEPTH/OFFSET. Neutral-origin arcs remain visual only.
-- Replaced aggressive GUI skew for compressor, multiband and limiter timing, ratio and crossover controls with smooth offset-logarithmic travel; original host normalisation, stored values, parameter resolution and existing sequencer target IDs are unchanged.
-- Added stereo-linked downward expansion and audio-triggered noise gate, with Threshold, Ratio, Range, Attack, Hold, Release and Hysteresis, independent cyan power LED and a Gate mode switch.
-- Shared the main Dynamics control panel between compressor and expander, keeping both power LEDs accessible and both stages independently active. Curve and GR follow the edited processor, waveform remains linked to limiter.
-- Added seven continuous automation/MIDI Learn/sequencer targets and MIDI Learn for enable and Gate mode. Expander disabled in INIT; no changes to Template sequencer Gate.
-- Added standalone tests for smooth inverse knob travel, expansion curves, linked detector, gate range, attack, release, hold and hysteresis. Sidechain filtering is planned for the advanced compressor/detector stage.
+- Left-button-only saved-preset double-click reset; middle-click Init reset retained.
+- Add host-delivered MIDI CC learning, exact supplied MIDI socket PNG, highlighted eligible controls and bottom-centred CC badges. Global settings file, independent of presets; message-thread parameter updates, no file operations in the audio callback.
+- Apply the gold active style to Preset Browser, SEQ and Start/End Link, leaving their off appearance unchanged.
+- C++17 mock tests passed for the extracted processor mapping methods: capture, learning, stepped values, reassignment, reserved CCs, persistence, and clearing. Source comparison confirmed unchanged DSP and parameter layout. Windows JUCE build, real controller routing, visual appearance and host shutdown require verification.
 
-## v0.1.6 — 2026-12-21
+## 1.43.5 - Vocoder overload and idle-state correction - 26 November 2026
 
-- Replaced continuous stereo IN/GR/OUT bars with aligned discrete LED segments, green-to-yellow signal levels, a red top overload segment and amber gain reduction descending from zero.
-- Matched the three horizontal multiband reduction indicators to the LED style; retained the original dB ranges, numerical readouts and meter response.
-- Added independent signal, warning, overload and reduction LED colour roles in the global Theme Editor.
-- Retained the existing dimensions, tabs, signal processing and preset parameters.
+- Add input headroom conditioning above unity and stereo-linked wet gain protection with an 80 ms recovery, retaining the SIMD bank. Wet peaks are limited to 0.90 before the note gate and master output. Normal levels below the protection threshold are not reduced.
+- Clear filter and carrier state once when the wet path sleeps; discard released MIDI voices during idle and after the note gate closes. Preserve held MIDI notes and dry BLEND behaviour.
+- Standalone tests reproduced over-full-scale output in 1.43.4. Corrected engine passed four-rate, mono/stereo, all-carrier, extreme control, rapid note and silence tests; targeted 48 kHz ASan/UBSan passed. In-host burst and release hiss still require verification.
 
-## v0.1.5 — 2026-12-20
+## 1.43.4 — Restored vocoder controls — 26 November 2026
 
-- Restored the original 926 × 276 collapsed and 926 × 530 expanded dimensions, with COMP / LIMIT and MULTI-BAND view tabs. MIX and OUT are shared, and effect processing remains independent of tab selection.
-- Matched multiband rotary size to the Gate/sequencer controls, retained header/value font sizes and widened slider/readout bounds. Abbreviated THRESH, ATT, REL and crossover captions without changing full help or parameter IDs.
-- Added dB, ms and ratio formatting to dynamics/output readouts; retained Hz/kHz and percent. Reused Gate disabled palette for all effect knobs and headers, without disabling editing.
-- Added a dedicated FX power LED theme role with factory colour #42D6FF, leaving sequencer, radio and global power colours unchanged.
-- No DSP, preset/state schema or sequencer processing changes.
+- Restored SHIFT, CONTOUR, COMPAND, MOD IN, CAR IN, HARMONIC and SUB from the earlier expanded vocoder, retaining the SIMD filter bank and shared spectral analysis of 1.43.3. New controls default to neutral.
+- Restored the two-row, sixteen-knob layout while retaining the existing CARRIER/BANDS panel and all other module layouts. DETUNE and SUB are inactive for non-pitched carriers.
+- Appended seven sequencer targets without changing existing target indices. Parameter reset gestures use existing handling.
+- Standalone neutral-output comparisons, parameter response and MIDI note-release checks passed at 44.1, 48, 96 and 192 kHz. Actual host performance and Windows build require verification.
 
-## v0.1.4 — 2026-12-20
+## 1.43.3 — Shared spectral analysis and vectorised vocoder — 26 November 2026
 
-- Added a dedicated three-band multiband compressor with independent stereo-linked threshold, ratio, knee, attack, release and makeup per band.
-- Added adjustable 40–1000 Hz and 1200–12000 Hz complementary first-order crossovers, with zero-latency unity reconstruction and smoothed cutoff/makeup changes.
-- Added a single-page second control row, MULTIBAND power LED, crossover frequency regions and individual band GR indicators. Existing main compressor, limiter, stereo meters and sequencer remain accessible.
-- Multiband is disabled in INIT; added 20 continuous sequencer targets, automation and MIDI Learn. Existing parameter IDs and target indices retained.
-- Extended standalone DSP tests for unity reconstruction, frequency selectivity, linking, compression and reset. Steeper crossover options and further band monitoring remain possible refinements.
+- Share forward FFT and magnitude analysis between the lead, corrected reference and harmony voices only when the prepared windowed input is byte-identical. Each voice retains independent pitch/formant synthesis, phase history and overlap-add. Feedback uses independent analysis. Cache storage is per instance and preallocated, with no audio-thread allocation or shared static state.
+- Vectorise the vocoder's modulator and carrier filters, envelope followers and carrier equalisation in groups of four bands using baseline Windows x64 SSE. Preserve band summation order, all six band counts, note gating, parameters and latency.
+- Standalone sample-exact comparisons with 1.43.2: 52 original module/rate scenarios, 36 additional scenarios including single notes, four-note input, silence and changing band counts/carriers/harmony activation, and 24 recording scenarios at 44.1, 48, 96 and 192 kHz. Eight targeted mono/stereo ASan/UBSan scenarios passed; a longer sanitizer run exceeded the time limit and was not completed.
+- Median of three alternating standalone 48 kHz runs with all effects active, four audible harmony voices and 48 vocoder bands: 32.1% lower elapsed time on a single-note workload, 32.7% on a four-note workload; 99th-percentile 128-sample block times 24.4% and 22.7% lower respectively. Isolated vocoder workload 67.3% lower. These are synthetic Linux C++ benchmarks, not PHI CPU measurements. Actual Windows build, host CPU and listening verification outstanding.
 
-## v0.1.3 — 2026-12-19
+## 1.43.2 — Real FFT and GUI efficiency — 26 November 2026
 
-- Replaced the boxed Compressor and Limiter enable buttons with plain section headings and adjacent 8 px amber status LEDs.
-- Reused the shared circular LED hit test and MIDI Learn outline. Existing enable parameters, automation, sound and remaining layout are unchanged.
+- Replace the full complex FFT in the common spectral engine with a packed real FFT using N/2 complex butterflies in both directions. Preserve N-point spectral resolution, hop, window, phase locking, formant shaping and latency; no new audio-thread allocations. Numerical round-off can change peak/tracking decisions.
+- Repaint the sequencer graph and target list only when their displayed parameter values or active step change (existing interaction, resizing and colour repaint paths retained). Read target assignments once per highlight pass and avoid polling animation for non-visible main controls. No layout, parameter or sequencer DSP changes.
+- Standalone stereo comparison at 44.1, 48, 96 and 192 kHz: all 52 half-second synthetic scenarios finite; 52 shorter ASan/UBSan scenarios passed. Two seconds of the supplied recording at all four rates, six configurations per rate, yielded RMS differences between -123 and -84.9 dB relative to baseline output. One synthetic all-active 96 kHz scenario differed by -39.9 dB relative to output RMS because the serial nonlinear/pitch-tracking stages magnify small spectral differences; not a sample-exact replacement. Three-run median 48 kHz standalone benchmark (four active harmony voices) showed 26.5% PITCH, 26.1% HARMONY and 22.9% all-active Chords elapsed-time reduction. GUI CPU and Windows VST3/PHI operation not measured.
 
-## v0.1.2 — 2026-12-19
+## 1.43.1 — DSP efficiency and darker theme — 26 November 2026
 
-- IN, GR and OUT now contain paired L/R meters, separate input/output readings and linked gain reduction.
-- Added independent compressor and limiter enable buttons and compact single-page controls.
-- Added a stereo-linked zero-latency sample-peak limiter with threshold, ceiling and release, after MIX, OUT and Output Gate. Disabled in INIT.
-- Added CURVE/WAVEFORM display selection, live limiter input/output history and ceiling guides, with capture suspended when hidden. GR follows the selected view.
-- Added limiter automation, MIDI Learn and sequencer targets; preserved existing Template controls and state.
-- Extended standalone DSP tests. Lookahead, true-peak and multiband compression remain future work.
+- Darken the common theme colour to RGB 96, 96, 192 (#6060C0), retaining theme blend, bar opacity and sequencer colours.
+- Phase-locked spectral processing (TUNE, Chords PITCH and HARMONY): determine instantaneous frequencies only for spectral peaks, reuse magnitude calculations during transient analysis, retain previous complex bins, and rotate each peak region with one common complex rotation instead of converting each bin to polar coordinates. Same FFT size, overlap, formant envelope and phase-lock algorithm; small floating-point differences are expected.
+- Vectorise independent YIN squared differences using baseline x64 SSE instructions, retaining ordered scalar accumulation. Simplify serial engine dispatch without skipping fade-outs; eliminate redundant circular-buffer divisions in HARMONY and FREEZE, share stereo grain interpolation indices, and precompute constant MORPH harmonic weights.
+- Standalone four-rate stereo module-chain regression (44.1, 48, 96 and 192 kHz): all finite; spectral output differences approximately -138 dB or lower relative to signal RMS for isolated TUNE/PITCH/HARMONY in the tested material; stacked effects amplify numerical differences. Shorter ASan/UBSan suite completed all 52 scenarios. No parameter or latency changes. Three-run median 48 kHz Linux C++ benchmark showed approximately 9% lower elapsed time for one all-active Chords scenario, not a Windows/PHI CPU measurement. Actual VST3 compilation, DAW audio, automation and host shutdown remain to be verified.
 
-## v0.1.1 — 2026-12-19
+## 1.43.0 — Version scheme, Init reset, theme and reusable instructions — 26 November 2026
 
-- Added aligned IN, GR and OUT meters to the right of the compression curve, with individual dB readouts and scales.
-- IN and OUT show the loudest sample peak across channels before processing and after the final output, respectively, with a smooth meter release and overload indication. GR retains the compressor's existing gain-reduction envelope.
-- Slightly narrowed the curve to accommodate the meters without moving compressor, sequencer or global controls. No changes to sound processing or parameter state.
+- Adopt v1.43.0 as the version baseline; future builds increment the version.
+- Middle-click main and sequencer rotary/slider controls and target depth knobs to reset the individual parameter to its actual Init default. Double-click restores the saved state; THEME resets to 50% with either gesture.
+- Add GUI Zoom section heading. Change the theme surround, colour bar and menu borders to RGB 128, 128, 255; preserve sequencer accent colours and theme opacity curves.
+- Rework AGENTS.md into a reusable plugin development template without plugin-specific layout or DSP instructions. Preserve mandatory host shutdown tests. No DSP or parameter schema changes. Windows build, mouse gesture, menu appearance and host shutdown verification outstanding.
 
-## v0.1.0 — 2026-12-19
+## 0.1.43 — Background image lifetime and host shutdown — 26 November 2026
 
-- Initial independent fork of Template v0.1.81: Dynamis, `sl23` / `dyn1`, `com.sl23.dynamis`, separate portable data and new preset/state identity.
-- Replaced placeholder distortion and dual-filter controls with stereo-linked peak compression, threshold, ratio, knee, attack, release and makeup.
-- Added compressor transfer curve, knee shading and live gain-reduction meter in a single-page layout with MIX and OUT.
-- Added all six compressor parameters to MIDI Learn, automation and the existing three-bank sequencer target catalogue.
-- Retained Template's global theme, INIT, presets, GUI zoom, independent Gate and sequencer mechanisms. Set a provisional violet factory gradient.
-- Added independent C++ compressor DSP tests. Windows/host build and visual testing pending.
-- Multiband compression, separate limiter and limiter waveform display are planned, not implemented in this version.
+- Replace the function-local static JUCE background image with a single editor-owned image decoded during construction. The sequencer borrows the same image; its lifetime ends before the editor releases the image. Preserve artwork mapping, THEME opacity, missing-image fallback and build-time embedding. No ImageCache or process-lifetime graphics resource.
+- Add permanent resource-lifetime and clean host-exit regression requirements to AGENTS.md. Static ownership and source-diff checks only; Windows build and PHI/SAVIHost process-exit verification outstanding.
+
+## 0.1.42 — Background artwork and theme bar — 25 November 2026
+
+- Optionally embed Resources/transform_background.jpg at build time; one 910 × 470 mapping clipped to the two surrounds, with independent rounded edges and the existing 8 px gap. Dark control panels remain opaque. Missing or invalid artwork falls back to charcoal.
+- THEME: artwork at 0%, charcoal at 50%, original blue at 100%; colour bar opacity rises linearly to 100% at 50% and stays there. New default and double-click reset are 50%; saved GUI settings are retained. No audio or parameter changes. Windows build and in-host visual verification outstanding.
+
+## 0.1.41 — Layout corrections — 25 November 2026
+
+- Align DE-ESS MONITOR radio LEDs and labels with MODE. Resize TUNE SCALE to 144 × 20 px, preserving its aspect ratio and matching sequencer dropdown height; place its label to the left while retaining dropdown centring. No DSP or parameter changes. Windows build and GUI verification outstanding.
+
+## 0.1.40 — Module layout and tooltip refinements — 25 November 2026
+
+- TUNE: replace KEY dropdown with stepped note-name knob using the same parameter; centre SCALE under tuner, split controls into two panels. Centre radio groups in PITCH, FREQ, HARMONY, VOCODER, MORPH and DE-ESS; move FREQ SYNC into its selector panel. Separate FREEZE direction choices and centre knob row. Centre both gain-reduction bars, spell out Gain Reduction, and space labels equally. Preserve GATE and INT captions while expanding their help prefixes to NOISE GATE and INTERVAL.
+- UI-only: processor, DSP, sequencer and parameter definitions unchanged. Windows compilation and DAW layout verification outstanding.
+
+## 0.1.39 — CHANNEL refinement — 25 November 2026
+
+- Add compressor threshold, ratio, attack and release, post-EQ soft saturation and a compressor gain-reduction meter. Five new saved/automatable sequencer targets 100–104. Two 406 px panels with a 6 px gap, six full-size knobs per panel; remove redundant CHANNEL heading. COMP retains its amount and automatic makeup behaviour; the ratio scales makeup. No added reported latency.
+- Standalone C++17 and integrated module-chain tests at 44.1, 48, 96 and 192 kHz: all five parameter responses, neutral and 1:1 exact passthrough, saturation-only path, 64 extreme combinations per rate, bypass and GR routing. AddressSanitizer/UBSan passed. Static parameter and geometry checks passed. Windows compilation, host automation, GUI appearance, subjective listening and CPU usage remain unverified.
+
+## 0.1.38 — DE-ESS refinement — 25 November 2026
+
+- Add adjustable detection bandwidth (25–200%, default 100%) and adaptive body-relative threshold (0–100%, default 0%); both saved, automatable and available as sequencer targets 98–99. Centre-normalised variable-Q filter preserves the previous detector at neutral settings.
+- Replace MODE and MONITOR dropdowns with amber radio LEDs in a dedicated left panel; seven full-size knobs in a centred row, remove the redundant module heading and add an internal gain-reduction meter with peak decay.
+- Standalone C++17 tests at 44.1, 48, 96 and 192 kHz: 760,200 exact baseline comparisons, bandwidth and adaptation response, attenuation limits, bypass, complementary monitor, extreme combinations and module-chain meter routing. AddressSanitizer/UBSan passed. Windows compilation, host automation, GUI appearance and subjective listening remain unverified.
+
+## 0.1.37 — MORPH wet-only routing correction — 25 November 2026
+
+- Separate dry/wet blend from pitch confidence. When pitch detection is unavailable, fade the resynthesis to silence instead of passing dry audio at full BLEND. At partial BLEND the dry proportion is independent of pitch detection; the existing 20 ms enable/bypass fade remains.
+- Standalone C++17 tests at 44.1, 48, 96 and 192 kHz passed for all three modes, 0/50/100% blend, unpitched input, voiced resynthesis, note loss, bypass and standalone module-chain routing. Windows build and in-host verification remain outstanding.
+
+## 0.1.36 — FREQ stereo, PITCH Granular and MORPH refinement — 25 November 2026
+
+- Restore Granular as the original waveform-aligned pitch algorithm; add distinct Textures with longer grains, four-way overlap and smoother windows. Six radio choices.
+- Add Stereo sideband (left lower, right upper; mono lower), retain existing three sidebands. FREQ and MORPH use the same two-panel geometry and nine-knob grid as PITCH; green SYNC centred above DELAY.
+- MORPH: Additive, Reed and Metallic modes; density, spectral smear, timbre modulation rate and depth. Four new sequencer targets 94–97.
+- Standalone tests at 44.1, 48, 96 and 192 kHz: stereo sideband separation, distinct Granular/Textures and MORPH mode outputs, all four MORPH control responses. Existing five pitch modes and three frequency sidebands match v0.1.35 in 3,648,960 compared float samples. Windows build, DAW appearance, listening and CPU usage remain unverified.
+
+## 0.1.35 — PITCH radio selector layout — 25 November 2026
+
+- Replace ALGORITHM dropdown with five mutually exclusive amber radio LEDs in a dedicated left panel, matching VOCODER/HARMONY. Keep the current parameter and algorithm order, host automation and state attachment.
+- Centre the nine full-size PITCH knobs in the right panel using VOCODER geometry; BLEND remains last. FREQ layout and all processor/DSP sources are unchanged.
+- Static source and geometry checks passed; Windows compilation and host GUI verification remain outstanding.
+
+## 0.1.34 — Five PITCH algorithms — 25 November 2026
+
+- Retain the existing phase-locked spectral, pitch-synchronous vocal and waveform-aligned granular engines as Chords, Vocal and Textures respectively. Chords remains the default. Add Bass and Beats to the existing ALGORITHM selector without changing the shared PITCH/FREQ knob geometry.
+- Bass uses an independent low-range configuration of the existing pitch detector (nominal 20–500 Hz, 50 ms comparison window), long period-adaptive grains and a wider bounded waveform-alignment search. Default TUNE/HARMONY/MORPH detector behaviour is unchanged.
+- Beats uses short grains and stereo-linked transient detection at the latency-aligned input. Retain a brief, smoothed original attack overlay; TRANSIENT controls its intensity. FORMANT/PRESERVE remain Chords-only; TRANSIENT is enabled in Chords and Beats.
+- No additional reported latency, audio-thread allocations or migration code. Selected modes only; feedback uses the same selected algorithm. Standalone Lead tests at 44.1, 48, 96 and 192 kHz verified Bass octave transposition at 30.87, 41.2 and 82.4 Hz, Beats/Textures output differences, TRANSIENT response and finite output at high feedback. All 1,596,420 compared float samples (stereo, three original algorithms, four rates) match v0.1.33 exactly. ASan/UBSan mode-switch/feedback smoke tests passed. Windows compilation, in-host listening and CPU measurements remain unverified.
+
+## 0.1.33 — Simplified VOCODER — 25 November 2026
+
+- Restore the v0.1.31 vocoder DSP and original nine effect knobs. Remove SHIFT, CONTOUR, COMPAND, MOD IN, CAR IN, HARMONIC and SUB from the current parameter layout and sequencer targets. No legacy migration code.
+- Retain v0.1.32 CARRIER radio LEDs, stepped BANDS rotary and separate left panel, including BANDS sequencing. Centre nine full-size effect knobs in the right panel, with BLEND last.
+- Static source, parameter, geometry and ZIP checks passed. Windows compilation and in-host verification remain outstanding.
+
+## 0.1.32 — VOCODER carrier and filter-bank controls — 25 November 2026
+
+- Replaced CARRIER dropdown with amber radio LEDs and BANDS with a stepped rotary in a separate panel. Two compact rows contain sixteen rotary controls, with BLEND last.
+- Added SHIFT, CONTOUR, COMPAND, MOD IN, CAR IN, HARMONIC and SUB. Added all eight new rotary targets (including BANDS) to the sequencer.
+- Existing carrier note gating remains in place.
+
+## 0.1.31 — VOCODER speech clarity and note gating — 25 November 2026
+
+- Gate complete Saw/Pulse wet output, including NOISE and UNVOICED, with a latency-aligned MIDI note gate (5 ms attack, 35 ms release). Maintain output while any note is held; clear carrier filter state after gate closure. Noise carrier remains independent of MIDI; silent external carriers also suppress noise and consonant leakage.
+- Add bounded adaptive carrier-band equalisation to Saw/Pulse and strengthen consonant preservation. New defaults: ATTACK 5 ms, RELEASE 45 ms, UNVOICED 65%; NOISE remains 0%. No new parameters or additional reported latency.
+- Integrated standalone tests at 44.1, 48, 96 and 192 kHz passed all six band counts, parameter impact, neutral/bypass paths, finite extremes and exact no-note silence with NOISE and UNVOICED both at maximum. Targeted note-gate ASan/UBSan passed; speech renders were finite. Windows build, perceptual speech quality and CPU benchmarking remain unverified.
+
+## 0.1.30 — VOCODER refinement — 25 November 2026
+
+- Expand VOCODER to six band counts (8–48) and add BANDWIDTH (50–200%), DETUNE (0–100 ct, internal carriers) and UNVOICED (0–100%, high-frequency consonant preservation). All three parameters are saved, host-automatable and sequencer targets 90–92. Filter centre trigonometry is cached; bandwidth changes preserve filter state and have approximate overlap gain compensation.
+- Use the shared centred nine-knob grid with BLEND last; move CARRIER and BANDS to upper left, remove the redundant VOCODER heading and disable DETUNE for Noise/Sidechain. Reuse existing tooltip and dropdown behaviour.
+- Integrated standalone tests at 44.1, 48, 96 and 192 kHz passed for every band count, new controls, carrier modes, mono/stereo, MIDI release, exact neutral and missing-sidechain paths, and changing extreme parameters. ASan/UBSan passed. Speech test rendered Saw, Pulse and Noise without nonfinite values. Windows build, in-host audio/MIDI routing, listening and CPU measurements remain unverified.
+
+## 0.1.29 — FREEZE radio selectors and HARMONY label — 25 November 2026
+
+- Replace FREEZE MODE and DIRECTION dropdowns with independent mutually exclusive amber radio groups using HARMONY styling. Both groups share a separate left selector panel with a 6 px gap to the eight-knob panel. Remove the redundant FREEZE heading; preserve knob size and placement.
+- Shorten all four HARMONY INTERVAL control captions to INT, including their information-strip help prefixes. Host parameter IDs, ranges, sequencer target names and all DSP remain unchanged.
+- Static geometry, choice binding and source-diff checks passed; Windows build and in-host GUI verification remain outstanding.
+
+## 0.1.28 — FREEZE usability and HARMONY readability — 25 November 2026
+
+- Enlarge all HARMONY voice labels (9.5 to 11 px) and readouts (10 to 11.5 px); increase label and text-box heights without changing the rotary drawing area, voice/mode layout or LEDs.
+- Replace FREEZE Live recording-only operation with a continuous rolling granular effect. Hold and MIDI wait for usable audio and trim initial/trailing near-silence instead of capturing startup silence. Reserve source-position room for phase alignment on short captures, keep rolling read positions valid on buffer wrap, and allow high DRIFT to decorrelate grains.
+- Retain the MIDI capture between note releases; at full BLEND only held/releasing voices sound. Use a square-root velocity response and voice-count gain normalisation to improve level. Return to Live to acquire a new capture. No additional reported latency or migration code.
+- Standalone tests passed at 44.1, 48, 96 and 192 kHz for Live octave shifting, Hold after silence, MIDI capture after silence and delayed input, note release/retrigger, chords and extreme settings including rolling-buffer wrap. ASan/UBSan passed. Integrated-chain tests on the supplied recording verified output changes for each grain control and direction in all three modes, and exact zero-BLEND Live passthrough. Windows build, GUI, physical MIDI routing, subjective listening and CPU benchmarking remain unverified.
+
+## 0.1.27 — FREEZE refinement — 25 November 2026
+
+- Change the four HARMONY voice power LEDs to the green HOST SYNC colour; retain amber mode selection. Reduce FIXED/SCALE/MIDI radio label font from 10.5 to 9 px, retaining the MODE heading.
+- Add FREEZE density (2–8 overlapping grains), smoothing, source-position drift and adjustable 100–8000 ms capture. All eight rotary controls remain visible at full size, with BLEND last.
+- Replace monophonic MIDI playback with eight velocity-sensitive voices sharing a preallocated recording buffer; add four sequencer targets. No additional reported latency or preset migration.
+
+## 0.1.26 — HARMONY panels and FREQ layout — 25 November 2026
+
+- Removed FREQ heading and centred SYNC above DELAY.
+- Replaced HARMONY mode dropdown with mutually exclusive amber radio controls.
+- Added four numbered voice power LEDs, saved and automatable, muting the corresponding voice through the existing fade path without changing its LEVEL parameter.
+- Separated HARMONY into five panels with 6 px gaps and increased vertical space between knob rows.
+
+## 0.1.25 — HARMONY refinement and FREQ sync — 25 November 2026
+
+- Replace FREQ SYNC dropdown with a green LED using the sequencer HOST SYNC colour. DELAY displays either milliseconds or eight tempo divisions and retains separate settings; both are sequencer targets. Use identical centred PITCH/FREQ nine-knob grids.
+- Add HARMONY Fixed, Scale and MIDI modes; independent per-voice FORMANT, HUMAN and DELAY controls. All 24 knobs visible in two compact rows per voice. Add 12 voice targets and one delay-division target. Shared input pitch detection runs only when required, including when TUNE is off. No extra reported latency; per-voice delay is intentional. Current state schema updated without migration.
+- Standalone C++17 tests at 44.1, 48, 96 and 192 kHz passed for scale/MIDI targets, eight sync divisions, harmony pitch, pan, delay, formant, humanisation and muting. ASan/UBSan passed for these tests. Windows compilation, DAW GUI, MIDI/tempo routing, listening and measured CPU remain unverified.
+
+## 0.1.24 — FREQ refinement and selector layout — 25 November 2026
+
+- Place PITCH and FREQ operating selectors at the upper left, stack FREEZE, VOCODER and DE-ESS dropdowns at the left, and retain the existing left-side TUNE selectors. Keep full-size knobs and BLEND last among rotary controls. Preserve header, sequencer, tooltip styling and wheel handling. Update AGENTS.md.
+- Add host-automatable FREQ SYNC (Free, straight/dotted/triplet note divisions), MOD RATE, MOD DEPTH, PHASE and FB LP; append four continuous sequencer targets. Tempo sync is independent of sequencer host sync. Preallocate six seconds of feedback history per channel; invalidate on disable instead of clearing the full buffer on the audio thread. Feedback remains capped at 95%. Report a feedback-dependent tail estimate of at least 15 seconds. No additional fixed latency or migration code.
+- Standalone C++17 tests at 44.1, 48, 96 and 192 kHz cover sideband frequencies, modulation, stereo phase, filtering, feedback delay, 95% feedback transitions, mono and neutral chain. ASan/UBSan passed at all four sample rates. Static parameter/selector/geometry checks and ZIP integrity passed. Windows JUCE build, DAW appearance, host tempo integration and CPU measurements remain unverified.
+
+## 0.1.23 — BLEND knob layout correction — 25 November 2026
+
+- Restore the v0.1.21 FREQ, FREEZE, MORPH and VOCODER control positions. BLEND remains the last rotary knob, not necessarily the last control in the panel. PITCH retains its v0.1.22 layout and algorithms. Clarify AGENTS.md. No DSP or parameter changes.
+- Static layout and source comparison passed; Windows build and DAW appearance remain unverified.
+
+## 0.1.22 — PITCH algorithms and blend layout — 25 November 2026
+
+- Add host-automatable ALGORITHM selection: Spectral (phase-locked), Vocal (detected-period-aligned time-domain grains with unvoiced passthrough and granular fallback), and Granular (waveform-aligned overlapping resampled grains). Selected modes also drive the manual feedback shifter. Fixed reported latency remains unchanged; no processing-time allocations added. Precomputed low-pass resampling filters reduce upward-resampling aliasing. FORMANT, PRESERVE and TRANSIENT remain Spectral-only; these controls are disabled in Vocal and Granular. GLIDE, DETUNE, BLEND and FEEDBACK remain available in every mode. TUNE-only and HARMONY use spectral processing.
+- Move BLEND to the far right in PITCH, FREQ, FREEZE, MORPH and VOCODER. Retain full-size knobs and use the shared dropdown styling, wheel handling and tooltip resolution. Update AGENTS.md. No compatibility/migration code added.
+- Standalone C++17 integrated tests passed at 44.1, 48, 96 and 192 kHz, including 36 steady-tone shift measurements, neutral fixed-delay passthrough, TUNE correction at zero/full PITCH blend, extreme combined shifts and 95% feedback with mode changes. ASan/UBSan completed successfully before a signature-only cleanup; final ordinary integrated tests passed. Processed the supplied 451,608-frame stereo recording at +7 st in all three modes; output differences measured. Windows JUCE build, DAW layout, listening and CPU usage remain unverified. Vocal naturalness, formants and mode-transition artifacts need listening evaluation.
+
+## 0.1.21 — PITCH feedback range — 25 November 2026
+
+- Raise PITCH FEEDBACK to 95% in both host parameter range and DSP clamp; retain the bounded feedback loop. No changes to BLEND or global MIX routing. Clarify that both must be 100% for shifted-only audio with PITCH alone.
+- Omit the zoom reference GIF from this and future packages.
+- Standalone C++17 integrated-chain tests passed at 44.1, 48, 96 and 192 kHz: 95% feedback with -24, 0, +12 and +24 st on a tone followed by silence; shifted-only frequency checks at +12 st with full PITCH BLEND. Windows build and DAW listening remain unverified.
+
+## 0.1.20 — PITCH blend and feedback — 25 November 2026
+
+- Add PITCH BLEND (0–100%, default 100%) and FEEDBACK (0–90%, default 0%); both are host-automatable and continuous sequencer targets. Nine full-size knobs fit on the existing panel.
+- Use a latency-aligned correction-only reference when blending the transformed lead, and a separately gated, bounded spectral feedback loop that reapplies the manual interval only. No additional reported latency. Partial blend with active TUNE can require a second FFT; feedback can require a third. Unused FFTs sleep after fades. HARMONY remains independently controlled and follows configured lead intervals.
+- Remove redundant neutral-expression TUNE correction recalculation; use the current expression path for all settings. No development-version migration code added.
+- Standalone full-chain tests and ASan/UBSan passed at 44.1, 48, 96 and 192 kHz, including 0/50/100% blend, TUNE retention, cascaded frequencies, mono, disabled PITCH and parameter transitions at extreme settings. Processed the supplied 451,608-frame stereo recording at +12 st: 50% BLEND and 65% FEEDBACK each measurably change the output. Actual Windows JUCE build, DAW listening, GUI and CPU remain unverified. Dedicated vocal/granular algorithms remain separate development work.
+
+## 0.1.19 — PITCH cleanup and glide — 25 November 2026
+
+- Remove Classic bin-remapping, the single-purpose algorithm selector and earlier development preset migration code. TUNE, PITCH and HARMONY use phase-locked spectral processing. Current state schema 3.
+- GLIDE now smooths manual pitch changes in musical pitch units, including the return to zero. At the selected duration the transition is approximately 99% complete. TRANSIENT remains spectral-flux-triggered phase reseeding; it is not a separate audible effect at neutral pitch.
+- AGENTS.md specifies no legacy migration or redundant DSP solely for unreleased development compatibility.
+- Tested the supplied 48 kHz stereo recording (451,608 frames) with phase-locked pitch at +12 st, TRANSIENT endpoints, neutral passthrough and manual GLIDE transitions. Standalone full-chain finite-output tests at 44.1, 48, 96 and 192 kHz and targeted ASan/UBSan tests passed. Windows/DAW build and perceptual improvement remain unverified.
+
+## 0.1.18 — PITCH refinement, part 1 — 25 November 2026
+
+- Add PRESERVE (0–100%), GLIDE (0–500 ms), DETUNE (0–100 ct), TRANSIENT (0–100%) and ALGORITHM (Classic / Phase-locked). All default to the previous processing. Seven full-size knobs and one dropdown fit on the existing PITCH panel. Four new continuous targets are appended at 63–66; ALGORITHM is a host-automatable choice. Saved parameter values and earlier target IDs remain unchanged. Normalised host automation of target selectors may need adjustment.
+- Apply approximate envelope compensation against combined lead transposition, optional manual glide, symmetric stereo detune and onset-dependent spectral phase reseeding. Optional peak-region translation reuses the existing harmony renderer in the lead engine without modifying the harmony settings or DSP path. No additional FFT stage, reported latency or realtime allocation. New controls are scoped to PITCH; Classic remains the default. Large Classic shifts can attenuate substantially. Phase-locked is an alternative, not a dedicated vocal or granular algorithm; mode changes may cause a phase-transition artifact. Independent PITCH BLEND, FEEDBACK and dedicated vocal/granular algorithms remain for later work.
+- Standalone C++17 tests at 44.1, 48, 96 and 192 kHz: 4,561,200 exact previous-engine sample comparisons, 9,122,400 finite-output checks across frequency and transition tests, 16 control-impact checks (1,520,400 finite samples, also passed ASan/UBSan), and 1,013,600 integrated-chain comparisons with PITCH disabled and TUNE active. Tested phase-locked stereo shifts retain substantially more consistent levels on the steady tones; real vocals, complex material, actual CPU use, Windows JUCE compilation and DAW GUI remain unverified.
+
+## 0.1.17 — TUNE refinement — 25 November 2026
+
+- Add TOLERANCE (0–100 ct), VIBRATO (0–100%) and REFERENCE (400–480 Hz, default 440 Hz), with neutral defaults and appended sequencer choices 60–62. Add Custom and MIDI at the end of the existing SCALE list. Twelve independently saved and automatable absolute pitch-class buttons; an empty custom scale disables correction. MIDI targets the nearest held note within two octaves, with channel-specific note tracking and note-off/all-notes-off handling. No held eligible note means no correction. MIDI is shared with existing MIDI modules.
+- VIBRATO blends instantaneous pitch error with an approximately 180 ms smoothed error, reset on target changes. TOLERANCE applies a continuous deadband. The tuner displays the actual selected DSP target and active reference. All five rotary controls retain their original dimensions; the tuner display is smaller to make room for them and the custom note row. Shared dropdowns, units and help handling retained. No in-panel help captions.
+- Extend only the shared spectral correction limit to ±24 st for MIDI; existing nine scales retain their previous quantisation arithmetic at neutral settings. Existing PITCH, HARMONY and remaining module algorithms are otherwise unchanged. No additional reported latency. At extreme upward shifts, the existing spectral engine may substantially attenuate the signal. Vibrato preservation is approximate, not a dedicated vocal model.
+- Standalone C++17 tests: 324,000 exact original quantisation comparisons; 20,480 custom-mask checks and six reference checks; MIDI and expression tests; 3,420,900 exact previous-engine audio comparisons and 7,982,100 finite samples across four sample rates. Targeted ASan/UBSan integrated chain smoke test passed 768,000 finite samples; the longer sanitizer run did not complete within the tool time limit. Windows JUCE build, DAW MIDI routing, GUI rendering, listening and actual CPU usage remain unverified. Expanded SCALE and sequencer target lists can affect existing normalized host automation; saved parameter values and prior target IDs remain unchanged.
+
+## 0.1.16 — Value units and stronger compression — 25 November 2026
+
+- Use the existing parameter metadata for every main-panel dial readout after creating its slider attachment. Display st, ct, Hz, ms, dB and %, with interval-appropriate precision and numeric entry support. Widen only FREQ SHIFT/OFFSET slider bounds and value boxes to fit signed fractional Hz values; knob centres remain unchanged. Sequencer formatting is retained.
+- Strengthen CHANNEL COMP: fixed -42 dB threshold, 8:1 full-strength ratio, 3 ms gain attack, 100 ms release, and up to 4 dB automatic makeup. Existing COMP values above zero intentionally sound different; zero COMP, other CHANNEL controls, parameter IDs and ranges are preserved.
+- Standalone C++17 ASan/UBSan tests at 44.1, 48, 96 and 192 kHz passed 4,561,200 exact zero-COMP/bypass comparisons and 26,698,224 finite-output checks. Full compression reduced a -24 dBFS peak steady tone by approximately 11.2 dB versus no reduction in v0.1.15. Windows JUCE build, GUI suffix rendering, actual listening and CPU measurements remain unverified.
+
+## 0.1.15 — Parameter ranges and editor persistence — 25 November 2026
+
+- Retain the selected module per processor instance across editor recreation, with optional host-state restoration independent of sound presets.
+- Expand PITCH and FORMANT to ±24 st, including the shared lead/harmony DSP limits. FINE displays cents. Expand FREEZE SIZE to 500 ms with 2.1-second prepared capacity, retaining the original snapshot length where sufficient.
+- Expand FREQ FEEDBACK to 95% with the existing bounded recirculation; report a 15-second host tail. Expand CHANNEL LOW, MID, HIGH and PRESENCE to ±24 dB, with neutral detents.
+- Fit the entire drag marker and caption inside the available label width and widen the MORPH HARMONICS and DE-ESS THRESHOLD labels.
+- Existing parameter IDs, preset values and sequencer target order retained. Normalised host automation and sequencer modulation depths for expanded ranges may change.
+- Standalone endpoint checks and ASan/UBSan passed at 44.1, 48, 96 and 192 kHz. Original-range chain hashes matched v0.1.14 across 3,040,800 stereo samples (including freeze capture). Windows compilation, PHI editor lifecycle and GUI rendering remain unverified.
+
+## 0.1.14 — Channel strip and dropdown scrolling — 25 November 2026
+
+- Added CHANNEL with seven neutral-by-default saved and automatable parameters: GATE, COMP, LOW CUT, LOW, MID, HIGH and PRESENCE. Appended sequencer choices 53–59. Stereo-linked dynamics, complementary tonal bands and a short enable/disable fade; no new latency or audio-thread allocations.
+- Corrected C4244 in TransformVocoder.h by using float zero for both delay-buffer fills. No change to vocoder arithmetic.
+- Shared stepped dropdown implementation for all twelve choices; discrete wheel events move exactly one item, guard against duplicate internal-label callback, ignore inertial scrolling and accumulate smooth gestures. Retained existing styles and tooltip ownership. Waveform commands retain wheel position after resetting their display. User sequence refresh retains a matching selection.
+- Standalone C++17 tests at 44.1, 48, 96 and 192 kHz: identical output hash over 1,520,400 previous-chain samples; 760,200 exact neutral samples; 28 control-impact tests; 7,418,552 finite samples; ASan/UBSan passed. Mock wheel handler tests passed. Windows JUCE build, real mouse-wheel behaviour, DAW listening and measured CPU remain unverified. Normalised sequencer target-selector automation may require adjustment.
+
+## 0.1.13 — De-esser — 25 November 2026
+
+- Added stereo-linked frequency-selective de-essing, split-band/broadband modes and removed-signal monitoring. Five continuous controls append sequencer targets 48–52; RANGE defaults to zero for neutral compatibility.
+- Module tabs and their LEDs share identical function descriptions; removed persistent instructional/status text from module panels. Retained parameter labels, main help strip and tuner measurements. Updated AGENTS.md.
+- Standalone C++17 tests passed 1,216,320 exact neutral comparisons against v0.1.12 with PITCH active, 4,713,240 finite sample checks, four sample rates (44.1, 48, 96 and 192 kHz), split-band and broadband attenuation, removed monitoring, threshold, stereo equality, settled bypass and AddressSanitizer/UndefinedBehaviorSanitizer.
+- Windows JUCE compilation, DAW hover behaviour, listening and actual CPU usage remain unverified.
+
+## 0.1.12 — Multiband Vocoder — 24 November 2026
+
+- Added VOCODER with 12/24 bands, eight-voice MIDI saw/pulse synthesis, noise and optional mono/stereo external sidechain carrier, plus ATTACK, RELEASE, FORMANT, WIDTH, NOISE and BLEND. Six continuous controls append sequencer choices 42–47; both dropdowns reuse the shared tooltip and wheel-enabled styling. BLEND defaults to zero for existing schema-2 presets.
+- Dedicated logarithmic filter bank with separate modulator/carrier filters and stereo envelopes, smoothed formant displacement, wet width, noise and blend. Both carrier paths align to the existing spectral delay, without additional reported latency or audio-thread allocation. Processing sleeps at zero blend or after disable fade. Optional sidechain uses a separate bus view and main-output-only writes; MIDI events are shared with FREEZE and the sequencer without consumption.
+- Standalone C++17 tests at 44.1, 48, 96 and 192 kHz passed 2,090,542 exact comparisons, 14,732,176 finite output checks, 60 feature checks and 380,100 mono equality checks. AddressSanitizer and UndefinedBehaviorSanitizer passed. Existing DSP engine headers are unchanged.
+- Windows JUCE compilation, DAW sidechain/MIDI routing, live tooltip behaviour, listening and actual CPU measurements remain unverified. Sidechain needs host routing; carrier/band changes can reset state. No sustain pedal, pitch bend or MPE yet. Normalised sequencer target-selector automation may need adjustment after appended choices.
+
+## 0.1.11 — Harmonic Morph — 24 November 2026
+
+- Added MORPH pitch-following harmonic resynthesis after FREEZE and before VOCODER, with HARMONICS, TIMBRE, SUB, RESPONSE and BLEND. All five saved, host-automatable controls append sequencer choices 37–41. BLEND defaults to zero, including earlier schema-2 presets.
+- Reuses the YIN detector implementation on the post-FREEZE signal, generating a phase-continuous fundamental, harmonics 2–6 and optional sub-octave. Separate stereo amplitude envelopes, smoothed harmonic weights, bounded wet fade and Nyquist guard. No audio-thread allocations, additional FFT or reported latency. Zero-BLEND/disabled processing sleeps after the 20 ms wet fade.
+- Standalone C++17 tests at 44.1, 48, 96 and 192 kHz passed 3,040,792 exact comparisons (previous chain, zero blend, settled disable, silence and tested noise), 32 frequency/harmonic balance checks including upstream PITCH transposition, 20 control-impact checks and 13,303,500 finite sample checks. AddressSanitizer and UndefinedBehaviorSanitizer passed.
+- Existing engine headers, corrected tooltip resolver and GUI layouts are unchanged. Monophonic tracking is approximate and adds response time, not latency. Stereo resynthesis shares oscillator phase; chords and complex audio are not reliable tracking inputs. Windows build, DAW integration, listening quality and actual CPU measurements remain unverified. Existing normalized target-selector automation may need adjustment.
+
+## 0.1.10 — Granular Freeze — 24 November 2026
+
+- Added FREEZE with Live (rolling history), Hold (sustained capture) and MIDI (held-note capture with last-note priority), PITCH ±24 st, SIZE 20–250 ms, POSITION 0–100%, BLEND 0–100% and Forward/Reverse DIRECTION. All six parameters are saved and automatable; the four rotary controls append sequencer choices 33–36. Earlier schema-2 presets retain neutral defaults. The audio snapshot is transient, not preset data.
+- Added an independent, preallocated two-second stereo capture engine after HARMONY and before FREQ. Two overlapping grains use complementary smoothstep windows, interpolated reads and a local waveform alignment search. No extra FFT or reported latency; sample-position MIDI input is shared without consuming the existing sequencer events. Module release fades over 15 ms, then disabled processing stops. No audio-thread allocation. Fully muted playback suspends grain reads while retaining the snapshot.
+- Reused the existing tooltip owner resolver, identical heading/control descriptions and wheel-enabled dropdown styling for both choices. Existing tooltip logic and all prior DSP engines remain unchanged.
+- Standalone C++17 tests at 44.1, 48, 96 and 192 kHz passed 20,905,500 exact sample comparisons (live/disabled paths and previous-chain comparisons), 88 expected-frequency presence checks, 11,757,800 finite sample checks, mono/stereo capture, forward/reverse, MIDI priority/release and position/blend tests. AddressSanitizer/UndefinedBehaviorSanitizer passed. These tests are not a Windows JUCE build or a DAW integration test.
+- Fixed grain overlap may colour complex material, and upward interpolation is not bandlimited. The host tail estimate remains eight seconds even though Hold can sustain while the host processes audio. DAW MIDI routing, GUI hover behaviour, listening quality, Windows compilation and actual CPU usage remain unverified. Existing normalized host automation of sequencer target selectors may require adjustment after adding choices.
+
+## 0.1.9 — Tooltip Ownership Fix — 24 November 2026
+
+- Centralised hover help resolution for the main interface and sequencer. The owning ComboBox or Slider now takes precedence over internal child labels, preventing plugin-name or selected-item prefixes. Label and control share the same parameter name and description, including SIDEBAND, KEY, SCALE and DIRECTION. Unnamed standalone help no longer receives an invented title.
+- Added an explicit cross-project tooltip ownership and verification rule to AGENTS.md. No DSP, parameter, preset, sequence, control layout or Resources changes. Windows build and in-DAW hover verification remain required.
+
+## 0.1.8 — Frequency Shifting — 24 November 2026
+
+- Added FREQ SHIFT (±2000 Hz), OFFSET (±1000 Hz stereo separation), FEEDBACK (0–80%), DELAY (1–100 ms), BLEND (0–100%) and SIDEBAND (Upper, Lower, Ring). All six are saved and host-automatable; the five continuous controls append sequencer choices 28–32. The dropdown matches the existing wheel-enabled choices. Earlier schema-2 presets remain neutral.
+- Added an independent quadrature allpass single-sideband engine and ring modulation, with a bounded fractional-delay feedback loop, cached oscillator rotation, parameter smoothing and short bypass fades. No extra fixed latency, FFT, allocation during processing or dependency. Disabled/neutral FREQ stops processing after the fade. The host tail estimate is now eight seconds for feedback.
+- Standalone C++17 tests at 44.1, 48, 96 and 192 kHz passed 3,329,568 exact comparisons (previous-chain and settled bypass), 192 frequency/feedback amplitude measurements, and 21,057,540 finite sample checks. ASan/UBSan passed.
+- Existing TUNE/PITCH/HARMONY DSP, layout, master, and sequencer controls are unchanged. Existing normalized host automation of target selectors may require adjustment. Near-DC/Nyquist sideband performance, listening, Windows compilation, DAW integration and actual CPU usage remain unverified.
+
+## 0.1.7 — Harmony Voices — 24 November 2026
+
+- Added four independently adjustable interval voices with simultaneous INTERVAL, PAN and LEVEL controls, fixed relative intervals of ±24 semitones and neutral default levels.
+- Added parallel spectral harmony processing with peak-region phase locking, aligned to the existing lead latency and following TUNE/PITCH offsets. Only audible or fading voices process audio; gain and stereo balance are smoothed. The established lead DSP is unchanged.
+- Appended twelve host-automatable parameters and sequencer target choices 16–27; the existing 32 steps and 16 target slots remain intact. Older schema-2 states restore muted harmony defaults.
+- Standalone C++17 tests passed 4,865,280 exact-value comparisons against v0.1.6 with harmony inactive, 40 expected-frequency presence checks with mono/stereo and combined lead offsets, unison/level/pan and fade-out checks, and 3,040,800 finite output comparisons at 44.1/48/96/192 kHz. ASan/UBSan passed.
+- Windows VST3 build, actual DAW automation, GUI appearance, listening quality and CPU measurements remain unverified. Scale-aware/MIDI harmony, independent voice formants and humanisation are later stages.
+
+## 0.1.6 — Formant Shifting — 24 November 2026
+
+- Matched TUNE KEY and SCALE dropdown colours, centred text, compact font and mouse-wheel behaviour to the sequencer choices.
+- Added PITCH FORMANT (±12 semitones, default 0), a saved and host-automatable parameter with sequencer target 15 appended. Existing target indices and state schema are retained; earlier presets default to zero. Normalized automation of target selectors may need adjustment.
+- Independent relative spectral-envelope warping reuses the shared FFT, with preallocated power smoothing, bounded gain and frame-rate interpolation. No added latency, FFT or dependency; neutral FORMANT skips the envelope work and retains the previous engine.
+- Standalone tests passed 6,081,600 exact comparisons against v0.1.5 at neutral FORMANT, 12 synthetic vowel envelope measurements, 24 steady-tone pitch tests, 7,602,000 finite output checks and ASan/UBSan.
+- Formant processing is approximate; automatic formant preservation and low-latency vocal processing remain future work. Windows build, DAW listening and CPU measurement are unverified.
+
+## 0.1.5 — Scale-based Pitch Correction — 24 November 2026
+
+- Added TUNE KEY (12 roots), SCALE (9 scales), AMOUNT (0–100%, default 0%) and SPEED (0–200 ms, default 40 ms). The original input tuner and nearest permitted target note remain visible alongside these controls.
+- TUNE and PITCH share one spectral engine and the existing fixed reported latency. Independent frame-rate correction smoothing is combined with the manual transposition ratio. Unvoiced input releases correction and disabling TUNE stops detection; FFT processing idles when neither stage requires it.
+- Four new saved, host-automatable parameters; AMOUNT and SPEED append sequencer targets 13 and 14. Old preset defaults remain neutral, and all earlier target indices are retained. Normalized host automation of target selectors may require adjustment.
+- Monophonic correction uses the existing input detector, with causal per-sample updates only when correction is active. Tuner-only analysis retains block processing. No new dependencies or audio-thread allocations.
+- Standalone scale selection, previous-engine exact-output comparisons and detector-to-chain steady-tone tests passed. The shared spectral algorithm is an initial implementation; real vocals, transitions, formants, CPU and Windows/DAW integration require further validation. No additional fixed latency is introduced.
+
+## 0.1.4 — Spectral Pitch Shifting — 24 November 2026
+
+- Changed only the module power LEDs to aqua (#34d6c6), with 9 px diameter instead of 12 px; retained the 18 px hit areas and selected/unselected tab styling.
+- Added PITCH (-12 to +12 semitones) and FINE (-100 to +100 cents), saved and host-automatable, with sequencer targets 11 and 12 appended.
+- Added a self-contained streaming FFT phase vocoder with preallocated stereo/mono state, overlap-add and control transitions. The neutral and disabled paths preserve samples after the fixed, reported latency. FFT processing stops once disabled or neutral and its fade finishes.
+- Added aligned dry, wet and host-bypass delay paths; frame latency is fixed at preparation (2048 samples at 44.1/48 kHz). Live monitoring therefore incurs latency even with PITCH disabled.
+- Preserved schema-2 state and old target indices; missing pitch parameters default to zero. Existing normalized host automation of sequencer target selectors may need adjustment.
+- TUNE detector, sequencer visuals, original header, MIX/OUT and Resources unchanged. Independent formants, correction and natural vocal/transient processing remain future work.
+- Standalone frequency, exact delayed-neutral, finite transition and ASan/UBSan tests passed. Windows VST3 compilation, DAW integration, listening and real CPU use are unverified.
+
+## 0.1.3 — Chromatic Tuner — 24 November 2026
+
+- Restored grey fill, border and text on unselected tabs; retained the selected gold state and independently clickable amber power LEDs.
+- Added a bounded, decimated YIN-style monophonic pitch detector with fractional-period interpolation, silence rejection and louder-channel stereo analysis.
+- Added the TUNE note, frequency and cents display, fixed A4 = 440 Hz, with idle/bypass status. Analysis runs only while TUNE and master Power are enabled.
+- Input analysis does not modify audio, add latency or create audio-thread allocations. No correction DSP or new saved parameters; preset schema, sequencer and master controls unchanged.
+- Standalone detector tests passed; full Windows build and DAW testing remain required.
+
+## 0.1.2 — Module Tab Styling — 24 November 2026
+
+- Combined all nine tabs into one horizontal panel, retaining six-pixel panel gaps.
+- Widened the buttons and embedded each independently clickable amber power LED within its tab. Selected tabs use a dark gold fill and gold outline; unselected tabs use muted gold.
+- Renamed the local zoom constrainer variable to avoid MSVC warning C4458.
+- No DSP, parameter IDs, preset schema, sequencer or other interface changes.
+
+## 0.1.1 — Module Interface — 24 November 2026
+
+- Added nine independent module tabs and amber enable LEDs, with saved/automatable power parameters and a contextual editor.
+- Removed placeholder filter and distortion parameters, controls, DSP and build references.
+- Added a provisional serial module chain with intentionally transparent module stages. Preserved master mix, gain, bypass, gate and sequencer processing; removed the obsolete DIST target only.
+- Preserved header controls other than the obsolete DIST selector, retained the randomise button (disabled pending effect controls), existing MIX/OUT panel, sequencer appearance, zoom and data folder. Main panels use six-pixel gaps.
+- Increased state schema to 2 because the temporary v0.1.0 parameter layout is no longer valid. Existing user sequence files remain compatible.
+- Module audio algorithms, sidechain, actual Windows build and DAW validation are pending.
+
+## 0.1.0 — Independent Project Foundation — 24 November 2026
+
+- Forked the successfully built Dusk v0.1.2 reusable template without changing audio algorithms or interface geometry.
+- Assigned product name Transform, manufacturer code `sl23`, plugin code `trf1`, bundle ID `com.sl23.transform`, and general Fx category.
+- Renamed processor/editor classes, sequencer namespace and source files; updated build paths and target names.
+- Started independent `TransformParameters` schema 1, `TransformSequence` XML, `.transformpreset` and `.transformseq` extensions, and drag prefix.
+- Runtime data folder resolves to `Transform_Data`; build creates only the portable binary. Resources excluded.
+- Pitch and voice modules are not implemented in this identity-only checkpoint. Windows compilation and host validation remain required.

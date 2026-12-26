@@ -1,19 +1,22 @@
 #pragma once
 
 #include <JuceHeader.h>
-#include "TemplateSequencer.h"
+#include "TransformSequencer.h"
+#include "ThemePalette.h"
 #include "SharedThemeStore.h"
-#include "DynamicsDSP.h"
-#include "LimiterQuality.h"
+#include "TransformModules.h"
+#include "TransformTune.h"
 #include <array>
 #include <cstdint>
 #include <optional>
 
-class DynamisAudioProcessor final : public juce::AudioProcessor, private juce::Timer
+class TransformAudioProcessor final : public juce::AudioProcessor, private juce::Timer
 {
 public:
-    DynamisAudioProcessor();
-    ~DynamisAudioProcessor() override;
+    void requestGrainActivity() noexcept { moduleChain.requestGrainActivity(); }
+    bool readGrainActivity(transform::grain::Activity& result) const noexcept { return moduleChain.readGrainActivity(result); }
+    TransformAudioProcessor();
+    ~TransformAudioProcessor() override;
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
@@ -32,7 +35,10 @@ public:
     // Internal power is an ordinary automatable parameter, not the VST3
     // host bypass flag. JUCE supplies the separate native bypass parameter.
     // Keep CC capture in both audio callbacks, including host bypass.
-    double getTailLengthSeconds() const override { return 0.0; }
+    double getTailLengthSeconds() const override { return std::max({ 15.0, static_cast<double>(freqTailSeconds.load(std::memory_order_relaxed)), 2.0 * moduleChain.latency() / currentSampleRate }); }
+    int getEditorModule() const noexcept { return editorModule.load(std::memory_order_relaxed); }
+    void setEditorModule(int index) noexcept
+    { editorModule.store(juce::jlimit(0, static_cast<int>(transform::modules::count) - 1, index), std::memory_order_relaxed); }
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram(int) override {}
@@ -43,18 +49,8 @@ public:
 
     // MIDI learn is independent of preset state. All mapping edits and host
     // notifications run on the message thread; audio only captures CC bytes.
-    // Non-audio state owned by the processor, not the disposable editor.
-    enum class FxView { compressor = 0, multiband = 1, limiter = 2, expander = 3 };
-    FxView getInstanceFxView() const noexcept { return static_cast<FxView>(instanceFxView.load(std::memory_order_relaxed)); }
-    void setInstanceFxView(FxView view) noexcept
-    {
-        const int value = static_cast<int>(view);
-        if (value >= 0 && value <= 3) instanceFxView.store(value, std::memory_order_relaxed);
-    }
-    int getInstanceZoom() const noexcept { return instanceZoom.load(); }
-    void setInstanceZoom(int value) noexcept { instanceZoom.store(juce::jlimit(75, 300, value)); }
-    void saveDefaultZoom() const;
-    // Global live theme, shared by every editor, independent of host/preset state.
+    int getEditorZoomPercent() const noexcept { return editorZoomPercent.load(); }
+    void setEditorZoomPercent(int percent) noexcept { editorZoomPercent.store(juce::jlimit(75, 300, percent)); }
     templateTheme::Palette& componentPalette() noexcept { return sharedTheme().palette; }
     juce::File& componentThemeFile() noexcept { return sharedTheme().association; }
     const juce::File& componentThemeSettings() const noexcept { return sharedTheme().settings; }
@@ -79,31 +75,6 @@ public:
         return midiArmedId;
     }
     juce::AudioProcessorValueTreeState parameters;
-    float expanderReductionDb(int ch) const noexcept { return displayedExpanderReduction[static_cast<size_t>(ch)].load(std::memory_order_relaxed); }
-    float compressorReductionDb(int ch) const noexcept { return displayedReduction[static_cast<size_t>(ch)].load(std::memory_order_relaxed); }
-    bool externalSidechainAvailable() const noexcept { return getChannelCountOfBus(true, 1) > 0; }
-    float multibandAdjustmentDb(size_t band) const noexcept { return displayedBandAdjustment[band].load(std::memory_order_relaxed); }
-    float limiterReductionDb(int ch) const noexcept { return displayedLimiterReduction[static_cast<size_t>(ch)].load(std::memory_order_relaxed); }
-    float limiterCeilingAmplitude() const noexcept { return displayedLimiterCeiling.load(std::memory_order_relaxed); }
-    float inputPeak(int channel) const noexcept { return displayedInputPeak[static_cast<size_t>(channel)].load(std::memory_order_relaxed); }
-    float outputPeak(int channel) const noexcept { return displayedOutputPeak[static_cast<size_t>(channel)].load(std::memory_order_relaxed); }
-    float inputHeldDb(int channel) const noexcept { return inputHolds[static_cast<size_t>(channel)].value(); }
-    float outputHeldDb(int channel) const noexcept { return outputHolds[static_cast<size_t>(channel)].value(); }
-    float compressorHeldDb(int channel) const noexcept { return compressorHolds[static_cast<size_t>(channel)].value(); }
-    float limiterHeldDb(int channel) const noexcept { return limiterHolds[static_cast<size_t>(channel)].value(); }
-    float expanderHeldDb(int ch) const noexcept { return expanderHolds[static_cast<size_t>(ch)].value(); }
-    float multibandHeldDb(size_t band) const noexcept { return bandHolds[band].value(); }
-    float multibandBoostHeldDb(size_t band) const noexcept { return bandBoostHolds[band].value(); }
-    void setSidechainAudition(dynamis::AuditionSource source) noexcept
-    {
-        auditionRequested.store(static_cast<int>(source), std::memory_order_relaxed);
-    }
-    dynamis::AuditionSource getSidechainAudition() const noexcept
-    {
-        return static_cast<dynamis::AuditionSource>(auditionRequested.load(std::memory_order_relaxed));
-    }
-    void setWaveformMonitoring(bool active) noexcept { waveformRequested.store(active, std::memory_order_relaxed); }
-    dynamis::WaveformHistory::Snapshot limiterWaveform() const noexcept { return waveformHistory.snapshot(); }
     static juce::AudioProcessorValueTreeState::ParameterLayout
         createParameterLayout();
     static juce::File getDataDirectory();
@@ -115,6 +86,20 @@ public:
     juce::File getCurrentPresetFile() const;
     std::optional<float> getSavedParameterValue(
         const juce::String& parameterId) const;
+    float getTuneFrequency() const noexcept
+    {
+        return tuneFrequency.load(std::memory_order_relaxed);
+    }
+    int getTuneTarget() const noexcept { return tuneTarget.load(std::memory_order_relaxed); }
+    float getTuneReference() const noexcept { return tuneReference.load(std::memory_order_relaxed); }
+    std::uint32_t getTuneRevision() const noexcept
+    {
+        return tuneRevision.load(std::memory_order_acquire);
+    }
+    transform::freeze::Status getFreezeStatus() const noexcept
+    { return freezeStatus.load(std::memory_order_relaxed); }
+    float getDeEssReductionDb() const noexcept { return deEssReductionDb.load(std::memory_order_relaxed); }
+    float getChannelReductionDb() const noexcept { return channelReductionDb.load(std::memory_order_relaxed); }
     struct SequencerDisplaySteps { int sequence; int gate; };
     SequencerDisplaySteps getSequencerDisplaySteps(int bank) const noexcept
     {
@@ -134,13 +119,14 @@ public:
 
 private:
     static templateTheme::SharedThemeStore& sharedTheme();
-    std::atomic<int> instanceZoom { 100 };
-    std::atomic<int> instanceFxView { static_cast<int>(FxView::compressor) };
+    std::atomic<int> editorModule { 0 };
+    std::atomic<int> editorZoomPercent { 100 };
+    void ensureInitPreset() const;
     void initialiseInterfaceState();
     void stripInstanceProperties(juce::ValueTree&);
     void dispatchMidiValue(const juce::String&, int);
-    std::array<int, templatefx::sequencer::bankCount> selectedWaveforms { 4, 4, 4 };
-    std::array<juce::File, templatefx::sequencer::bankCount> selectedUserSequences;
+    std::array<int, transform::sequencer::bankCount> selectedWaveforms { 4, 4, 4 };
+    std::array<juce::File, transform::sequencer::bankCount> selectedUserSequences;
     static constexpr int midiCCCount = 120; // Channel-mode CCs 120–127 are reserved.
     std::array<std::atomic<std::uint64_t>, midiCCCount> midiIncoming {};
     // First captured position for a restored mapping, even if several CCs
@@ -169,59 +155,59 @@ private:
     void writeMidiMappingsToState(juce::ValueTree&) const;
     void restoreMidiMappingsFromState(juce::ValueTree&);
     void notifyMidiMappingChanged();
-    static constexpr int stateSchemaVersion = 1;
+    static constexpr int stateSchemaVersion = 10;
     static constexpr int channelCount = 2;
-
     using LinearSmoother = juce::SmoothedValue<
         float, juce::ValueSmoothingTypes::Linear>;
 
     struct ParameterPointers
     {
-        std::atomic<float>* threshold = nullptr;
-        std::atomic<float>* ratio = nullptr;
-        std::atomic<float>* knee = nullptr;
-        std::atomic<float>* compAttack = nullptr;
-        std::atomic<float>* compRelease = nullptr;
-        std::atomic<float>* makeup = nullptr;
-        std::atomic<float>* compEnabled = nullptr;
-        std::atomic<float>* compRms = nullptr;
-        std::atomic<float>* compExternal = nullptr;
-        std::atomic<float>* compAuto = nullptr;
-        std::atomic<float>* compAutoRelease = nullptr;
-        std::atomic<float>* compScHP = nullptr;
-        std::atomic<float>* compScLP = nullptr;
-        std::atomic<float>* compLink = nullptr;
-        std::atomic<float>* compDrive = nullptr;
-        std::atomic<float>* compPunch = nullptr;
-        std::atomic<float>* compBlend = nullptr;
-        std::atomic<float>* expEnabled = nullptr;
-        std::atomic<float>* expGate = nullptr;
-        std::atomic<float>* expScHP = nullptr;
-        std::atomic<float>* expScLP = nullptr;
-        std::atomic<float>* expExternal = nullptr;
-        std::atomic<float>* expRms = nullptr;
-        std::atomic<float>* expAutoRelease = nullptr;
-        std::atomic<float>* expLink = nullptr;
-        std::atomic<float>* expKnee = nullptr;
-        std::array<std::atomic<float>*, 7> expParams {};
-        std::atomic<float>* mbEnabled = nullptr;
-        std::atomic<float>* mbLowCross = nullptr;
-        std::atomic<float>* mbHighCross = nullptr;
-        std::atomic<float>* mbSlope = nullptr;
-        std::atomic<float>* mbHighSlope = nullptr;
-        std::array<std::array<std::atomic<float>*, dynamis::bandControls>, dynamis::bandCount> mbBands {};
-        std::array<std::atomic<float>*, dynamis::bandCount> mbBypass {}, mbSolo {}, mbModes {}, mbRms {}, mbLink {}, mbMix {}, mbAutoRelease {};
-        std::atomic<float>* limEnabled = nullptr;
-        std::atomic<float>* limThreshold = nullptr;
-        std::atomic<float>* limCeiling = nullptr;
-        std::atomic<float>* limRelease = nullptr;
-        std::atomic<float>* limLink = nullptr;
-        std::atomic<float>* limHold = nullptr;
-        std::atomic<float>* limAuto = nullptr;
-        std::atomic<float>* limLookahead = nullptr;
-        std::atomic<float>* limOversampling = nullptr;
-        std::atomic<float>* limTruePeak = nullptr;
-        std::atomic<float>* fxOrder = nullptr;
+        std::array<std::atomic<float>*, transform::modules::count> moduleEnabled {};
+        std::atomic<float>* pitchSemitones = nullptr;
+        std::atomic<float>* pitchFine = nullptr;
+        std::atomic<float>* pitchFormant = nullptr;
+        std::array<std::atomic<float>*, 6> pitchExtra {};
+        std::atomic<float>* pitchAlgorithm = nullptr;
+        std::array<std::array<std::atomic<float>*, transform::harmony::controlsPerVoice>,
+                   transform::harmony::voiceCount> harmony {};
+        std::array<std::atomic<float>*, 5> freq {};
+        std::atomic<float>* freqMode = nullptr;
+        std::array<std::atomic<float>*, 4> freqExtra {};
+        std::atomic<float>* freqSync = nullptr;
+        std::atomic<float>* freqRelative = nullptr;
+        std::atomic<float>* freqRelativeShift = nullptr;
+        std::atomic<float>* freqDivision = nullptr;
+        std::array<std::atomic<float>*, transform::harmony::voiceCount> harmonyPower {};
+        std::atomic<float>* harmonyMode = nullptr;
+        std::array<std::atomic<float>*, transform::grain::info.size()> grain {};
+        std::array<std::atomic<float>*, 4> freeze {};
+        std::array<std::atomic<float>*, 4> freezeExtra {};
+        std::atomic<float>* freezeMode = nullptr;
+        std::atomic<float>* freezeDirection = nullptr;
+        std::atomic<float>* freezeAlgorithm = nullptr;
+        std::atomic<float>* freezeVoiceMode = nullptr;
+        std::atomic<float>* freezeGlide = nullptr;
+        std::array<std::atomic<float>*, 3> freezeCreative {};
+        std::array<std::atomic<float>*, 5> morph {};
+        std::array<std::atomic<float>*, 4> morphExtra {};
+        std::atomic<float>* morphMode = nullptr;
+        std::array<std::atomic<float>*, 6> vocoder {};
+        std::array<std::atomic<float>*, 3> vocoderExtra {};
+        std::array<std::atomic<float>*, 7> vocoderTone {};
+        std::atomic<float>* vocoderCarrier = nullptr;
+        std::atomic<float>* vocoderBands = nullptr;
+        std::array<std::atomic<float>*, 7> deEss {};
+        std::atomic<float>* deEssMode = nullptr;
+        std::atomic<float>* deEssMonitor = nullptr;
+        std::array<std::atomic<float>*, 12> channel {};
+        std::atomic<float>* tuneKey = nullptr;
+        std::atomic<float>* tuneScale = nullptr;
+        std::atomic<float>* tuneAmount = nullptr;
+        std::atomic<float>* tuneSpeed = nullptr;
+        std::atomic<float>* tuneTolerance = nullptr;
+        std::atomic<float>* tuneVibrato = nullptr;
+        std::atomic<float>* tuneReference = nullptr;
+        std::array<std::atomic<float>*, 12> tuneCustom {};
         std::atomic<float>* mix = nullptr;
         std::atomic<float>* output = nullptr;
         std::atomic<float>* bypass = nullptr;
@@ -242,89 +228,74 @@ private:
         std::atomic<float>* sequencerGateAttack = nullptr;
         std::atomic<float>* sequencerGateRelease = nullptr;
         std::atomic<float>* sequencerGateMode = nullptr;
-        std::array<std::atomic<float>*, templatefx::sequencer::stepCount>
+        std::array<std::atomic<float>*, transform::sequencer::stepCount>
             sequencerSteps {};
-        std::array<std::atomic<float>*, templatefx::sequencer::stepCount>
+        std::array<std::atomic<float>*, transform::sequencer::stepCount>
             sequencerGateSteps {};
-        std::array<std::atomic<float>*, templatefx::sequencer::targetSlotCount>
+        std::array<std::atomic<float>*, transform::sequencer::targetSlotCount>
             sequencerTargets {};
-        std::array<std::atomic<float>*, templatefx::sequencer::targetSlotCount>
+        std::array<std::atomic<float>*, transform::sequencer::targetSlotCount>
             sequencerTargetEnabled {};
-        std::array<std::atomic<float>*, templatefx::sequencer::targetSlotCount>
+        std::array<std::atomic<float>*, transform::sequencer::targetSlotCount>
             sequencerTargetDepth {};
-        std::array<std::atomic<float>*, templatefx::sequencer::targetSlotCount> sequencerTargetPhase {};
+        std::array<std::atomic<float>*, transform::sequencer::targetSlotCount> sequencerTargetPhase {};
     } raw;
-    std::array<ParameterPointers, templatefx::sequencer::bankCount - 1> extraBanks {};
+    std::array<ParameterPointers, transform::sequencer::bankCount - 1> extraBanks {};
     std::atomic<float>* masterSequencerEnabled = nullptr;
     const ParameterPointers& bankPointers(int bank) const noexcept
     { return bank == 0 ? raw : extraBanks[static_cast<size_t>(bank - 1)]; }
 
+    std::atomic<float> freqTailSeconds { 15.0f };
     void bindParameterPointers();
-    templatefx::sequencer::TargetLayout sequencerTargetLayout() const noexcept;
+    transform::sequencer::TargetLayout sequencerTargetLayout() const noexcept;
     static bool validateSequencerTargetState(const juce::ValueTree&);
     void setSequencerTargetValue(const juce::String& id, float value);
     void setSavedParameterState(const juce::ValueTree&);
     static float load(const std::atomic<float>*) noexcept;
     bool isSequencerTargetAssigned(int targetChoice) const noexcept;
     float applySequencerFrames(int targetChoice, float baseValue,
-        const std::array<templatefx::sequencer::ModulationFrame, templatefx::sequencer::bankCount>& frames) const noexcept;
+        const std::array<transform::sequencer::ModulationFrame, transform::sequencer::bankCount>& frames) const noexcept;
 
     static float sanitiseSample(float sample, float limit) noexcept;
 
     struct BankClock { double freePhase = 0.0; int heldNotes = 0; bool onceRunning = false; };
-    std::array<BankClock, templatefx::sequencer::bankCount> bankClocks {};
+    std::array<BankClock, transform::sequencer::bankCount> bankClocks {};
     // Four six-bit fields (three banks and Gate); zero denotes no active step.
     std::atomic<std::uint32_t> sequencerDisplaySteps { 0 };
-    std::array<templatefx::sequencer::ModulationFrame, templatefx::sequencer::bankCount> previousFrames {};
-    templatefx::sequencer::GateRouteEnvelopes sequencerGateEnvelopes;
-    std::array<juce::RangedAudioParameter*, templatefx::sequencer::targets.size()>
+    std::array<transform::sequencer::ModulationFrame, transform::sequencer::bankCount> previousFrames {};
+    transform::sequencer::GateRouteEnvelopes sequencerGateEnvelopes;
+    std::array<juce::RangedAudioParameter*, transform::sequencer::targets.size()>
         sequencerTargetParameters {};
-    mutable std::array<std::atomic<float>, templatefx::sequencer::targets.size()>
+    mutable std::array<std::atomic<float>, transform::sequencer::targets.size()>
         sequencerAnimatedNormalised {};
 
     double currentSampleRate = 44100.0;
-    dynamis::AdvancedCompressor compressor;
-    dynamis::CompressorCharacter compressorCharacter;
-    dynamis::Expander expander;
-    dynamis::QualityLimiter limiter;
-    void updateLimiterLatency();
-    dynamis::Multiband multiband;
-    std::array<std::atomic<float>, dynamis::bandCount> displayedBandAdjustment {};
-    dynamis::WaveformHistory waveformHistory;
-    dynamis::SidechainAudition sidechainAudition;
-    dynamis::DeltaMonitor deltaMonitor;
-    dynamis::FxOrderTransition fxOrderTransition;
-    int sidechainMonitorTail = 0;
-    bool compAwake = false, expAwake = false, mbAwake = false;
-    std::atomic<int> auditionRequested { 0 };
-    std::atomic<bool> waveformRequested { false };
-    bool waveformWasRequested = false;
-    std::array<std::atomic<float>, 2> displayedExpanderReduction {};
-    std::array<std::atomic<float>, 2> displayedReduction {};
-    std::array<std::atomic<float>, 2> displayedLimiterReduction {};
-    std::atomic<float> displayedLimiterCeiling { 1.0f };
-    std::array<std::atomic<float>, 2> displayedInputPeak {}, displayedOutputPeak {};
-    std::array<dynamis::PeakHold, 2> inputHolds, outputHolds, compressorHolds, limiterHolds;
-    std::array<dynamis::PeakHold, dynamis::bandCount> bandHolds, bandBoostHolds;
-    std::array<dynamis::PeakHold, 2> expanderHolds;
-    void resetReductionHolds() noexcept;
-    void resetMeterHolds() noexcept;
-    using StereoPeak = std::array<float, 2>;
-    static StereoPeak bufferPeaks(const juce::AudioBuffer<float>&) noexcept;
-    void updatePeakMeters(StereoPeak inPeak, StereoPeak outPeak, int samples) noexcept;
-    LinearSmoother expanderBlend, compressorBlend, multibandBlend, limiterBlend, limiterDrive;
-    LinearSmoother makeupGain, sidechainBlend, expSidechainBlend;
-    LinearSmoother characterDrive, characterPunch, localCompBlend;
-    LinearSmoother limiterLink, limiterAuto;
     LinearSmoother mixValue;
     LinearSmoother outputGainValue;
     LinearSmoother bypassValue;
+    transform::modules::Chain moduleChain;
+    std::atomic<float> deEssReductionDb { 0.0f };
+    std::atomic<float> channelReductionDb { 0.0f };
+    std::atomic<transform::freeze::Status> freezeStatus { transform::freeze::Status::bypassed };
+    transform::tune::Detector tuneDetector;
+    transform::tune::Expression tuneExpression;
+    transform::tune::HeldNotes tuneHeldNotes;
+    std::atomic<int> tuneTarget { -1 };
+    std::atomic<float> tuneReference { 440.0f };
+    bool tuneWasEnabled = false;
+    std::atomic<float> tuneFrequency { 0.0f };
+    std::atomic<std::uint32_t> tuneRevision { 0 };
+    void publishTuneFrequency(float hz) noexcept
+    {
+        tuneFrequency.store(hz, std::memory_order_relaxed);
+        tuneRevision.fetch_add(1, std::memory_order_release);
+    }
+
     mutable juce::CriticalSection savedParameterStateLock;
     juce::ValueTree savedParameterState;
-    void ensureInitPreset() const;
     juce::ValueTree factoryParameterState; // Immutable after construction.
     juce::Result completeCompatibleState(juce::ValueTree&, bool hostState);
-    std::atomic<bool> pendingProcessingReset { false };
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DynamisAudioProcessor)
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(TransformAudioProcessor)
 };

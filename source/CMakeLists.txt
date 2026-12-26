@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Dynamis VERSION 1.30.8 LANGUAGES C CXX)
+project(Transform VERSION 1.48.0 LANGUAGES C CXX)
 
 set(JUCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../../_Tools/JUCE/_9.0.4")
 if(NOT EXISTS "${JUCE_DIR}/CMakeLists.txt")
@@ -7,10 +7,10 @@ if(NOT EXISTS "${JUCE_DIR}/CMakeLists.txt")
 endif()
 add_subdirectory("${JUCE_DIR}" "${CMAKE_BINARY_DIR}/JUCE")
 
-juce_add_plugin(Dynamis
+juce_add_plugin(Transform
     VERSION ${PROJECT_VERSION}
     COMPANY_NAME "sl23"
-    BUNDLE_ID "com.sl23.dynamis"
+    BUNDLE_ID "com.sl23.transform"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT FALSE
@@ -19,29 +19,33 @@ juce_add_plugin(Dynamis
     COPY_PLUGIN_AFTER_BUILD FALSE
     VST3_AUTO_MANIFEST FALSE
     PLUGIN_MANUFACTURER_CODE sl23
-    PLUGIN_CODE dyn1
+    PLUGIN_CODE trf1
     FORMATS VST3
-    VST3_CATEGORIES Fx Dynamics
-    PRODUCT_NAME "Dynamis")
+    VST3_CATEGORIES Fx
+    PRODUCT_NAME "Transform")
 
-set(ARTWORK_SOURCES "${CMAKE_CURRENT_LIST_DIR}/../Resources/logo.png")
-if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../Resources/background.png")
-    list(APPEND ARTWORK_SOURCES "${CMAKE_CURRENT_LIST_DIR}/../Resources/background.png")
-    target_compile_definitions(Dynamis PRIVATE DCA_HAS_BACKGROUND_PNG=1)
-elseif(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../Resources/background.jpg")
-    list(APPEND ARTWORK_SOURCES "${CMAKE_CURRENT_LIST_DIR}/../Resources/background.jpg")
-    target_compile_definitions(Dynamis PRIVATE DCA_HAS_BACKGROUND_JPG=1)
+# The logo is required; the background is optional and embedded at build time.
+set(TRANSFORM_RESOURCE_FILES "${CMAKE_CURRENT_LIST_DIR}/../Resources/logo.png")
+set(TRANSFORM_BACKGROUND_PNG "${CMAKE_CURRENT_LIST_DIR}/../Resources/background.png")
+set(TRANSFORM_BACKGROUND "${CMAKE_CURRENT_LIST_DIR}/../Resources/transform_background.jpg")
+if(EXISTS "${TRANSFORM_BACKGROUND_PNG}")
+    list(APPEND TRANSFORM_RESOURCE_FILES "${TRANSFORM_BACKGROUND_PNG}")
+    target_compile_definitions(Transform PRIVATE TRANSFORM_HAS_BACKGROUND_PNG=1 TRANSFORM_HAS_BACKGROUND=0)
+elseif(EXISTS "${TRANSFORM_BACKGROUND}")
+    list(APPEND TRANSFORM_RESOURCE_FILES "${TRANSFORM_BACKGROUND}")
+    target_compile_definitions(Transform PRIVATE TRANSFORM_HAS_BACKGROUND_PNG=0 TRANSFORM_HAS_BACKGROUND=1)
+else()
+    target_compile_definitions(Transform PRIVATE TRANSFORM_HAS_BACKGROUND_PNG=0 TRANSFORM_HAS_BACKGROUND=0)
 endif()
-juce_add_binary_data(DynamisResources SOURCES ${ARTWORK_SOURCES})
+juce_add_binary_data(TransformResources SOURCES ${TRANSFORM_RESOURCE_FILES})
 
-juce_generate_juce_header(Dynamis)
-target_sources(Dynamis PRIVATE
-    PluginProcessor.cpp PluginProcessor.h PresetStateCompatibility.h DynamicsDSP.h LimiterQuality.h
-    PluginEditor.cpp PluginEditor.h MidiLearnIcon.h InterfaceStateLogic.h SharedHeaderLayout.h
-    ThemePalette.h SharedThemeStore.h ThemeBackdrop.h ComponentThemeEditor.h
-    TemplateSequencer.h)
-target_compile_features(Dynamis PRIVATE cxx_std_17)
-target_compile_definitions(Dynamis PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
-target_link_libraries(Dynamis PRIVATE juce::juce_audio_utils DynamisResources
+juce_generate_juce_header(Transform)
+target_sources(Transform PRIVATE
+    PluginProcessor.cpp PluginProcessor.h ThemePalette.h ComponentThemeEditor.h TransformModules.h TransformTune.h TransformPitch.h TransformPitchRouting.h TransformTimePitch.h TransformHarmony.h TransformFreq.h TransformFreeze.h TransformFreezeCreative.h TransformGrain.h TransformMorph.h TransformVocoder.h TransformDeEss.h TransformChannel.h
+    PluginEditor.cpp PluginEditor.h MidiLearnIcon.h CompactRadioStyle.h InterfaceStateLogic.h SharedHeaderLayout.h SortedChoiceAttachment.h
+    TransformSequencer.h ThemeBackdrop.h SharedThemeStore.h PresetStateCompatibility.h SequencerTargetOwnership.h)
+target_compile_features(Transform PRIVATE cxx_std_17)
+target_compile_definitions(Transform PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+target_link_libraries(Transform PRIVATE juce::juce_audio_utils TransformResources
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags
            juce::juce_recommended_lto_flags)
