@@ -20,23 +20,31 @@ constexpr auto bypass = "bypass";
 }
 
 constexpr float smoothingSeconds = 0.020f;
+
 }
 
-TransformAudioProcessor::TransformAudioProcessor()
+DynamisAudioProcessor::DynamisAudioProcessor()
     : AudioProcessor(BusesProperties()
           .withInput("Input", juce::AudioChannelSet::stereo(), true)
           .withInput("Sidechain", juce::AudioChannelSet::stereo(), false)
           .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
-      parameters(*this, nullptr, "TransformParameters", createParameterLayout())
+      parameters(*this, nullptr, "DynamisParameters", createParameterLayout())
 {
     bindParameterPointers();
+    for (auto& reduction : displayedReduction) reduction.store(0.0f, std::memory_order_relaxed);
+    for (auto& value : displayedBandAdjustment) value.store(0.0f, std::memory_order_relaxed);
+    for (size_t ch = 0; ch < 2; ++ch)
+    {
+        displayedInputPeak[ch].store(0.0f, std::memory_order_relaxed);
+        displayedOutputPeak[ch].store(0.0f, std::memory_order_relaxed);
+    }
     sequencerDisplaySteps.store(0, std::memory_order_relaxed);
     for (auto& value : sequencerAnimatedNormalised)
         value.store(-1.0f, std::memory_order_relaxed);
     parameters.state.setProperty("schemaVersion", stateSchemaVersion, nullptr);
-    for (int bank = 0; bank < transform::sequencer::bankCount; ++bank)
+    for (int bank = 0; bank < templatefx::sequencer::bankCount; ++bank)
         parameters.state.setProperty("waveform" + juce::String(bank + 1),
-            static_cast<int>(transform::sequencer::Waveform::sine), nullptr);
+            static_cast<int>(templatefx::sequencer::Waveform::sine), nullptr);
     factoryParameterState = parameters.copyState();
     setSavedParameterState(parameters.copyState());
     getSettingsDirectory().createDirectory();
@@ -44,21 +52,22 @@ TransformAudioProcessor::TransformAudioProcessor()
     initialiseInterfaceState();
     setSavedParameterState(parameters.copyState());
     getPresetsDirectory().createDirectory();
-    ensureInitPreset();
     getSequencesDirectory().createDirectory();
+    ensureInitPreset();
+
     for (auto& event : midiIncoming) event.store(0, std::memory_order_relaxed);
     for (auto& first : midiFirstValue) first.store(0, std::memory_order_relaxed);
     updateMidiCapture();
 }
 
-TransformAudioProcessor::~TransformAudioProcessor()
+DynamisAudioProcessor::~DynamisAudioProcessor()
 {
     midiCaptureEnabled.store(false, std::memory_order_release);
     stopTimer();
 }
 
 
-templateTheme::SharedThemeStore& TransformAudioProcessor::sharedTheme()
+templateTheme::SharedThemeStore& DynamisAudioProcessor::sharedTheme()
 {
     static templateTheme::SharedThemeStore theme([] {
         auto directory = getSettingsDirectory();
@@ -72,26 +81,32 @@ templateTheme::SharedThemeStore& TransformAudioProcessor::sharedTheme()
     return theme;
 }
 
-void TransformAudioProcessor::initialiseInterfaceState()
+void DynamisAudioProcessor::initialiseInterfaceState()
 {
-    juce::StringArray lines;
-    lines.addLines(getSettingsDirectory().getChildFile("Settings.ini").loadFileAsString());
-    bool gui = false;
-    for (auto line : lines)
+    const auto settings = getSettingsDirectory();
+    const auto zoomFile = settings.getChildFile("ZoomDefault.txt");
+    if (zoomFile.existsAsFile())
     {
-        line = line.trim();
-        if (line.startsWithChar('[')) gui = line.equalsIgnoreCase("[GUI]");
-        else if (gui && line.upToFirstOccurrenceOf("=", false, false).trim().equalsIgnoreCase("ScalePercent"))
-            setEditorZoomPercent(line.fromFirstOccurrenceOf("=", false, false).trim().getIntValue());
+        const auto text = zoomFile.loadFileAsString().trim();
+        if (text.containsOnly("0123456789") && text.isNotEmpty())
+        {
+            const int value = text.getIntValue();
+            if (value >= 75 && value <= 300) setInstanceZoom(value);
+        }
     }
+
 }
 
+void DynamisAudioProcessor::saveDefaultZoom() const
+{
+    getSettingsDirectory().getChildFile("ZoomDefault.txt").replaceWithText(juce::String(getInstanceZoom()));
+}
 
-void TransformAudioProcessor::stripInstanceProperties(juce::ValueTree& state)
+void DynamisAudioProcessor::stripInstanceProperties(juce::ValueTree& state)
 {
     // Presets never carry instance-only UI state, even if externally edited.
-    state.removeProperty("editorZoomPercent", nullptr);
-    state.removeProperty("editorModule", nullptr);
+    state.removeProperty("instanceZoom", nullptr);
+    state.removeProperty("instanceFxView", nullptr);
 
 }
 
@@ -99,21 +114,21 @@ namespace
 {
 bool isSequencerNudge(const juce::String& id)
 {
-    return transform::sequencer::baseId(id) == "sequencerStepNudge" || id == "sequencerGateNudge";
+    return templatefx::sequencer::baseId(id) == "sequencerStepNudge" || id == "sequencerGateNudge";
 }
 }
 
-bool TransformAudioProcessor::isMidiLearnTarget(const juce::String& id) const
+bool DynamisAudioProcessor::isMidiLearnTarget(const juce::String& id) const
 {
-    if (transform::sequencer::isTargetAssignmentId(id)) return false;
-    return transform::sequencer::baseId(id) == "sequencerWaveform" || transform::sequencer::baseId(id) == "sequencerUserSequence"
+    if (templatefx::sequencer::isTargetAssignmentId(id)) return false;
+    return templatefx::sequencer::baseId(id) == "sequencerWaveform" || templatefx::sequencer::baseId(id) == "sequencerUserSequence"
         || isSequencerNudge(id) || parameters.getParameter(id) != nullptr;
 }
 
 // Called only on the message thread, by either the editor arrows or MIDI.
-void TransformAudioProcessor::nudgeSequencerPattern(bool gates, int displacement, int bank)
+void DynamisAudioProcessor::nudgeSequencerPattern(bool gates, int displacement, int bank)
 {
-    constexpr int count = transform::sequencer::stepCount;
+    constexpr int count = templatefx::sequencer::stepCount;
     if (displacement % count == 0) return;
     std::array<juce::RangedAudioParameter*, count> cells {};
     std::array<float, count> values {};
@@ -121,8 +136,8 @@ void TransformAudioProcessor::nudgeSequencerPattern(bool gates, int displacement
     {
         const auto index = static_cast<std::size_t>(i);
         cells[index] = parameters.getParameter(gates
-            ? transform::sequencer::gateStepParameterId(i)
-            : transform::sequencer::stepParameterId(i, bank));
+            ? templatefx::sequencer::gateStepParameterId(i)
+            : templatefx::sequencer::stepParameterId(i, bank));
         if (cells[index] == nullptr) return;
         values[index] = cells[index]->convertFrom0to1(cells[index]->getValue());
     }
@@ -137,23 +152,23 @@ void TransformAudioProcessor::nudgeSequencerPattern(bool gates, int displacement
     }
 }
 
-juce::Array<juce::File> TransformAudioProcessor::listUserSequences()
+juce::Array<juce::File> DynamisAudioProcessor::listUserSequences()
 {
     juce::Array<juce::File> files;
-    getSequencesDirectory().findChildFiles(files, juce::File::findFiles, false, "*.transformseq");
+    getSequencesDirectory().findChildFiles(files, juce::File::findFiles, false, "*.dynamisseq");
     std::sort(files.begin(), files.end(), [](const juce::File& a, const juce::File& b)
     { return a.getFileNameWithoutExtension().compareNatural(b.getFileNameWithoutExtension(), true) < 0; });
     return files;
 }
 
-void TransformAudioProcessor::selectWaveform(int index, bool force, int bank)
+void DynamisAudioProcessor::selectWaveform(int index, bool force, int bank)
 {
     const juce::ScopedLock lock(midiStateLock);
     if (!juce::isPositiveAndBelow(index, 14) || (!force && selectedWaveforms[static_cast<size_t>(bank)] == index)) return;
-    const bool bipolar = parameters.getRawParameterValue(transform::sequencer::bankId("sequencerBipolar", bank))->load() >= 0.5f;
-    const auto values = transform::sequencer::makeWaveform(static_cast<transform::sequencer::Waveform>(index), bipolar);
-    for (int step = 0; step < transform::sequencer::stepCount; ++step)
-        if (auto* p = parameters.getParameter(transform::sequencer::stepParameterId(step, bank)))
+    const bool bipolar = parameters.getRawParameterValue(templatefx::sequencer::bankId("sequencerBipolar", bank))->load() >= 0.5f;
+    const auto values = templatefx::sequencer::makeWaveform(static_cast<templatefx::sequencer::Waveform>(index), bipolar);
+    for (int step = 0; step < templatefx::sequencer::stepCount; ++step)
+        if (auto* p = parameters.getParameter(templatefx::sequencer::stepParameterId(step, bank)))
         {
             p->beginChangeGesture();
             p->setValueNotifyingHost(p->convertTo0to1(values[static_cast<size_t>(step)]));
@@ -164,13 +179,13 @@ void TransformAudioProcessor::selectWaveform(int index, bool force, int bank)
     parameters.state.setProperty("waveform" + juce::String(bank + 1), index, nullptr);
 }
 
-bool TransformAudioProcessor::selectUserSequence(const juce::File& file, bool force, int bank)
+bool DynamisAudioProcessor::selectUserSequence(const juce::File& file, bool force, int bank)
 {
     const juce::ScopedLock lock(midiStateLock);
     if (!force && file == selectedUserSequences[static_cast<size_t>(bank)]) return true;
     if (!file.existsAsFile() || file.getParentDirectory() != getSequencesDirectory()) return false;
     const auto xml = juce::XmlDocument::parse(file);
-    if (xml == nullptr || !xml->hasTagName("TransformSequence")) return false;
+    if (xml == nullptr || !xml->hasTagName("DynamisSequence")) return false;
     const auto set = [this](const juce::String& id, double value)
     {
         if (auto* p = parameters.getParameter(id); p != nullptr && std::isfinite(value))
@@ -188,9 +203,9 @@ bool TransformAudioProcessor::selectUserSequence(const juce::File& file, bool fo
     for (auto* stepElement : xml->getChildWithTagNameIterator("Step"))
     {
         const int step = stepElement->getIntAttribute("index", -1);
-        if (!juce::isPositiveAndBelow(step, transform::sequencer::stepCount)) continue;
-        set(transform::sequencer::stepParameterId(step, bank), stepElement->getDoubleAttribute("value", 1.0));
-        if (stepElement->hasAttribute("gate")) set(transform::sequencer::gateStepParameterId(step), stepElement->getDoubleAttribute("gate", static_cast<int>(transform::sequencer::GateStepMode::rest)));
+        if (!juce::isPositiveAndBelow(step, templatefx::sequencer::stepCount)) continue;
+        set(templatefx::sequencer::stepParameterId(step, bank), stepElement->getDoubleAttribute("value", 1.0));
+        if (stepElement->hasAttribute("gate")) set(templatefx::sequencer::gateStepParameterId(step), stepElement->getDoubleAttribute("gate", static_cast<int>(templatefx::sequencer::GateStepMode::rest)));
     }
     selectedUserSequences[static_cast<size_t>(bank)] = file;
     selectedWaveforms[static_cast<size_t>(bank)] = -1;
@@ -198,11 +213,11 @@ bool TransformAudioProcessor::selectUserSequence(const juce::File& file, bool fo
     return true;
 }
 
-void TransformAudioProcessor::dispatchMidiValue(const juce::String& id, int value)
+void DynamisAudioProcessor::dispatchMidiValue(const juce::String& id, int value)
 {
-    if (transform::sequencer::isTargetAssignmentId(id)) return;
-    const int bank = transform::sequencer::bankForId(id);
-    const auto base = transform::sequencer::baseId(id);
+    if (templatefx::sequencer::isTargetAssignmentId(id)) return;
+    const int bank = templatefx::sequencer::bankForId(id);
+    const auto base = templatefx::sequencer::baseId(id);
     if (base == "sequencerWaveform") { selectWaveform(dca::interfaceState::ccIndex(value, 14), false, bank); return; }
     if (base == "sequencerUserSequence")
     {
@@ -218,7 +233,7 @@ void TransformAudioProcessor::dispatchMidiValue(const juce::String& id, int valu
     }
 }
 
-void TransformAudioProcessor::writeMidiMappingsToState(juce::ValueTree& state) const
+void DynamisAudioProcessor::writeMidiMappingsToState(juce::ValueTree& state) const
 {
     const juce::ScopedLock lock(midiStateLock);
     // Only the DAW state copy receives this child; it never enters APVTS.
@@ -235,7 +250,7 @@ void TransformAudioProcessor::writeMidiMappingsToState(juce::ValueTree& state) c
     state.appendChild(mappings, nullptr);
 }
 
-void TransformAudioProcessor::restoreMidiMappingsFromState(juce::ValueTree& state)
+void DynamisAudioProcessor::restoreMidiMappingsFromState(juce::ValueTree& state)
 {
     const juce::ScopedLock lock(midiStateLock);
     const auto mappings = state.getChildWithName("MidiLearnMappings");
@@ -247,9 +262,7 @@ void TransformAudioProcessor::restoreMidiMappingsFromState(juce::ValueTree& stat
         {
             const auto entry = mappings.getChild(i);
             if (!entry.hasType("Mapping")) continue;
-            auto id = entry.getProperty("target").toString();
-            if (id == "sequencerWaveformAction") id = "sequencerWaveform";
-            if (id == "sequencerUserWaveformAction") id = "sequencerUserSequence";
+            const auto id = entry.getProperty("target").toString();
             const auto ccText = entry.getProperty("cc").toString();
             if (id.isEmpty() || !isMidiLearnTarget(id) || ccText.isEmpty()
                 || ccText.length() > 3 || !ccText.containsOnly("0123456789")) continue;
@@ -271,14 +284,14 @@ void TransformAudioProcessor::restoreMidiMappingsFromState(juce::ValueTree& stat
     updateMidiCapture();
 }
 
-void TransformAudioProcessor::notifyMidiMappingChanged()
+void DynamisAudioProcessor::notifyMidiMappingChanged()
 {
     // Mapping edits are non-parameter project changes, even when the learned
     // control value itself does not change. Let the host mark its state dirty.
     updateHostDisplay(juce::AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
 }
 
-int TransformAudioProcessor::getMidiLearnCC(const juce::String& id) const
+int DynamisAudioProcessor::getMidiLearnCC(const juce::String& id) const
 {
     const juce::ScopedLock lock(midiStateLock);
     if (id.isEmpty()) return -1;
@@ -287,7 +300,7 @@ int TransformAudioProcessor::getMidiLearnCC(const juce::String& id) const
     return -1;
 }
 
-void TransformAudioProcessor::updateMidiCapture()
+void DynamisAudioProcessor::updateMidiCapture()
 {
     const bool needed = midiArmedId.isNotEmpty() || std::any_of(midiMapping.begin(), midiMapping.end(),
         [](const juce::String& id) { return id.isNotEmpty(); });
@@ -296,7 +309,7 @@ void TransformAudioProcessor::updateMidiCapture()
     else stopTimer();
 }
 
-void TransformAudioProcessor::armMidiLearn(const juce::String& id)
+void DynamisAudioProcessor::armMidiLearn(const juce::String& id)
 {
     const juce::ScopedLock lock(midiStateLock);
     if (!isMidiLearnTarget(id)) return;
@@ -305,14 +318,14 @@ void TransformAudioProcessor::armMidiLearn(const juce::String& id)
     updateMidiCapture();
 }
 
-void TransformAudioProcessor::cancelMidiLearn()
+void DynamisAudioProcessor::cancelMidiLearn()
 {
     const juce::ScopedLock lock(midiStateLock);
     midiArmedId.clear();
     updateMidiCapture();
 }
 
-void TransformAudioProcessor::clearMidiLearn(const juce::String& id)
+void DynamisAudioProcessor::clearMidiLearn(const juce::String& id)
 {
     bool changed = false;
     {
@@ -329,7 +342,7 @@ void TransformAudioProcessor::clearMidiLearn(const juce::String& id)
     if (changed) notifyMidiMappingChanged();
 }
 
-void TransformAudioProcessor::captureMidiCC(const juce::MidiBuffer& midi) noexcept
+void DynamisAudioProcessor::captureMidiCC(const juce::MidiBuffer& midi) noexcept
 {
     if (!midiCaptureEnabled.load(std::memory_order_acquire)) return;
     const auto generation = midiCaptureGeneration.load(std::memory_order_acquire);
@@ -358,7 +371,7 @@ void TransformAudioProcessor::captureMidiCC(const juce::MidiBuffer& midi) noexce
     }
 }
 
-void TransformAudioProcessor::timerCallback()
+void DynamisAudioProcessor::timerCallback()
 {
     bool mappingChanged = false;
     {
@@ -406,7 +419,7 @@ void TransformAudioProcessor::timerCallback()
                 const int shift = dca::interfaceState::absoluteNudgeDelta(
                     before, static_cast<int>(event & 0x7f));
                 if (shift != 0)
-                    nudgeSequencerPattern(midiMapping[cc] == "sequencerGateNudge", shift, transform::sequencer::bankForId(midiMapping[cc]));
+                    nudgeSequencerPattern(midiMapping[cc] == "sequencerGateNudge", shift, templatefx::sequencer::bankForId(midiMapping[cc]));
                 continue;
             }
             if (midiMapping[cc].isEmpty()) continue;
@@ -415,7 +428,7 @@ void TransformAudioProcessor::timerCallback()
     }
     if (mappingChanged) notifyMidiMappingChanged();
 }
-juce::File TransformAudioProcessor::getDataDirectory()
+juce::File DynamisAudioProcessor::getDataDirectory()
 {
 #if JUCE_WINDOWS
     std::array<wchar_t, 32768> modulePath {};
@@ -447,29 +460,29 @@ juce::File TransformAudioProcessor::getDataDirectory()
         .getParentDirectory().getChildFile(juce::String(JucePlugin_Name) + "_Data");
 }
 
-juce::File TransformAudioProcessor::getSettingsDirectory()
+juce::File DynamisAudioProcessor::getSettingsDirectory()
 {
     return getDataDirectory().getChildFile("Settings");
 }
 
-juce::File TransformAudioProcessor::getPresetsDirectory()
+juce::File DynamisAudioProcessor::getPresetsDirectory()
 {
     return getDataDirectory().getChildFile("Presets");
 }
 
-juce::File TransformAudioProcessor::getSequencesDirectory()
+juce::File DynamisAudioProcessor::getSequencesDirectory()
 {
     return getDataDirectory().getChildFile("Sequences");
 }
 
 // Construct INIT from the immutable factory snapshot, not the current patch.
-void TransformAudioProcessor::ensureInitPreset() const
+void DynamisAudioProcessor::ensureInitPreset() const
 {
     static juce::CriticalSection creationLock;
     const juce::ScopedLock lock(creationLock);
     const auto folder = getPresetsDirectory().getChildFile("Default");
     if (folder.createDirectory().failed()) return;
-    const auto target = folder.getChildFile("INIT.transformpreset");
+    const auto target = folder.getChildFile("INIT.dynamispreset");
     if (target.exists()) return;
     auto state = factoryParameterState.createCopy();
     if (auto xml = state.createXml())
@@ -488,7 +501,7 @@ void TransformAudioProcessor::ensureInitPreset() const
     }
 }
 
-juce::Result TransformAudioProcessor::savePresetToFile(
+juce::Result DynamisAudioProcessor::savePresetToFile(
     const juce::File& presetFile)
 {
     if (presetFile == juce::File())
@@ -498,7 +511,7 @@ juce::Result TransformAudioProcessor::savePresetToFile(
     const auto root = getPresetsDirectory();
     if (parent != root && ! parent.isAChildOf(root))
         return juce::Result::fail(
-            "Presets must be saved inside the Transform Presets folder.");
+            "Presets must be saved inside the Dynamis Presets folder.");
     if (! parent.isDirectory() && parent.createDirectory().failed())
         return juce::Result::fail("The preset folder could not be created.");
 
@@ -524,24 +537,20 @@ juce::Result TransformAudioProcessor::savePresetToFile(
     return juce::Result::ok();
 }
 
-juce::Result TransformAudioProcessor::completeCompatibleState(juce::ValueTree& state, bool hostState)
+juce::Result DynamisAudioProcessor::completeCompatibleState(juce::ValueTree& state, bool hostState)
 {
-    using namespace transform::sequencer;
-    const auto module = state.getProperty("editorModule", 0);
-    const auto result = dca::presetState::complete(state, factoryParameterState, parameters,
+    using namespace templatefx::sequencer;
+    return dca::presetState::complete(state, factoryParameterState, parameters,
         stateSchemaVersion, bankCount, targetSlotCount, static_cast<int>(Waveform::sine),
         [](int schema)
         {
             if (schema == stateSchemaVersion) return static_cast<int>(targets.size());
-            if (schema == 9) return 138;
             return -1;
         },
-        isTargetAssignmentId, targetParameterId, juce::Identifier("editorZoomPercent"), hostState);
-    if (result.wasOk() && hostState) state.setProperty("editorModule", module, nullptr);
-    return result;
+        isTargetAssignmentId, targetParameterId, juce::Identifier("instanceZoom"), hostState);
 }
 
-juce::Result TransformAudioProcessor::loadPresetFromFile(
+juce::Result DynamisAudioProcessor::loadPresetFromFile(
     const juce::File& presetFile)
 {
     if (! presetFile.existsAsFile())
@@ -550,11 +559,11 @@ juce::Result TransformAudioProcessor::loadPresetFromFile(
     const auto root = getPresetsDirectory();
     if (parent != root && ! parent.isAChildOf(root))
         return juce::Result::fail(
-            "Presets must be loaded from the Transform Presets folder.");
+            "Presets must be loaded from the Dynamis Presets folder.");
 
     const auto xml = juce::XmlDocument::parse(presetFile);
-    if (xml == nullptr || ! xml->hasTagName("TransformParameters"))
-        return juce::Result::fail("This is not a Transform preset.");
+    if (xml == nullptr || ! xml->hasTagName("DynamisParameters"))
+        return juce::Result::fail("This is not a Dynamis preset.");
     auto restored = juce::ValueTree::fromXml(*xml);
     if (const auto completed = completeCompatibleState(restored, false); completed.failed())
         return completed;
@@ -562,6 +571,7 @@ juce::Result TransformAudioProcessor::loadPresetFromFile(
     if (!validateSequencerTargetState(restored))
         return juce::Result::fail("Invalid sequencer targets: each parameter may be assigned only once.");
 
+    setSidechainAudition(dynamis::AuditionSource::off);
     restored.removeProperty("currentPresetPath", nullptr);
     for (int i = restored.getNumChildren(); --i >= 0;)
         if (restored.getChild(i).hasType("MidiLearnMappings"))
@@ -570,31 +580,32 @@ juce::Result TransformAudioProcessor::loadPresetFromFile(
     const juce::ScopedLock lock(midiStateLock);
     setSavedParameterState(restored);
     parameters.replaceState(restored);
-    for (int bank = 0; bank < transform::sequencer::bankCount; ++bank)
+    for (int bank = 0; bank < templatefx::sequencer::bankCount; ++bank)
     {
         selectedWaveforms[static_cast<size_t>(bank)] = juce::jlimit(-1, 13, static_cast<int>(restored.getProperty("waveform" + juce::String(bank + 1), 4)));
         selectedUserSequences[static_cast<size_t>(bank)] = juce::File();
     }
     parameters.state.setProperty(
         "currentPresetPath", presetFile.getFullPathName(), nullptr);
+    pendingProcessingReset.store(true, std::memory_order_release);
     return juce::Result::ok();
 }
 
-juce::File TransformAudioProcessor::getCurrentPresetFile() const
+juce::File DynamisAudioProcessor::getCurrentPresetFile() const
 {
     const auto path = parameters.state.getProperty(
         "currentPresetPath", juce::String()).toString();
     return path.isEmpty() ? juce::File() : juce::File(path);
 }
 
-void TransformAudioProcessor::setSavedParameterState(const juce::ValueTree& state)
+void DynamisAudioProcessor::setSavedParameterState(const juce::ValueTree& state)
 {
     const juce::ScopedLock lock(savedParameterStateLock);
     savedParameterState = state.createCopy();
     savedParameterState.removeProperty("currentPresetPath", nullptr);
 }
 
-std::optional<float> TransformAudioProcessor::getSavedParameterValue(
+std::optional<float> DynamisAudioProcessor::getSavedParameterValue(
     const juce::String& parameterId) const
 {
     const juce::ScopedLock lock(savedParameterStateLock);
@@ -612,7 +623,7 @@ std::optional<float> TransformAudioProcessor::getSavedParameterValue(
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout
-TransformAudioProcessor::createParameterLayout()
+DynamisAudioProcessor::createParameterLayout()
 {
     using APF = juce::AudioParameterFloat;
     using APB = juce::AudioParameterBool;
@@ -620,8 +631,6 @@ TransformAudioProcessor::createParameterLayout()
     using API = juce::AudioParameterInt;
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> layout;
 
-    const auto percentageAttributes = juce::AudioParameterFloatAttributes()
-        .withLabel("%");
     const auto targetDepthAttributes = juce::AudioParameterFloatAttributes()
         .withStringFromValueFunction([](float value, int)
         {
@@ -655,13 +664,61 @@ TransformAudioProcessor::createParameterLayout()
     auto outputRange = juce::NormalisableRange<float>(-24.0f, 12.0f, 0.1f);
     outputRange.setSkewForCentre(0.0f);
 
-    for (const auto& module : transform::modules::info)
-        layout.push_back(std::make_unique<APB>(
-            juce::ParameterID(module.parameterId, 1),
-            juce::String(module.name) + " Enabled", false));
+    const auto db = juce::AudioParameterFloatAttributes().withLabel("dB");
+    const auto ms = juce::AudioParameterFloatAttributes().withLabel("ms");
+    auto ratioRange = juce::NormalisableRange<float>(1.0f, 20.0f, 0.1f);
+    ratioRange.setSkewForCentre(4.0f);
+    auto attackRange = juce::NormalisableRange<float>(0.1f, 200.0f, 0.1f);
+    attackRange.setSkewForCentre(10.0f);
+    auto releaseRange = juce::NormalisableRange<float>(5.0f, 2000.0f, 0.1f);
+    releaseRange.setSkewForCentre(100.0f);
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("threshold", 1), "Threshold",
+        juce::NormalisableRange<float>(-60.0f, 0.0f, 0.1f), 0.0f, db));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("ratio", 1), "Ratio", ratioRange, 4.0f,
+        juce::AudioParameterFloatAttributes().withLabel(":1")));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("knee", 1), "Knee",
+        juce::NormalisableRange<float>(0.0f, 24.0f, 0.1f), 0.0f, db));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("compAttack", 1), "Compressor Attack", attackRange, 10.0f, ms));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("compRelease", 1), "Compressor Release", releaseRange, 100.0f, ms));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("makeup", 1), "Makeup Gain",
+        juce::NormalisableRange<float>(-12.0f, 24.0f, 0.1f), 0.0f, db));
+
+    layout.push_back(std::make_unique<APB>(juce::ParameterID("compEnabled", 1), "Compressor Enabled", true));
+    layout.push_back(std::make_unique<APB>(juce::ParameterID("limEnabled", 1), "Limiter Enabled", false));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("limThreshold", 1), "Limiter Threshold",
+        juce::NormalisableRange<float>(-36.0f, 0.0f, 0.1f), 0.0f, db));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("limCeiling", 1), "Limiter Ceiling",
+        juce::NormalisableRange<float>(-24.0f, 0.0f, 0.1f), -0.1f, db));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("limRelease", 1), "Limiter Release", releaseRange, 100.0f, ms));
+
+    layout.push_back(std::make_unique<APB>(juce::ParameterID("mbEnabled", 1), "Multiband Enabled", false));
+    auto loCross = juce::NormalisableRange<float>(40.0f, 1000.0f, 1.0f);
+    auto hiCross = juce::NormalisableRange<float>(1200.0f, 12000.0f, 1.0f);
+    loCross.setSkewForCentre(250.0f);
+    hiCross.setSkewForCentre(2500.0f);
+    const auto hz = juce::AudioParameterFloatAttributes().withLabel("Hz");
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("mbLowCross", 1), "Low/Mid Crossover", loCross, 250.0f, hz));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("mbHighCross", 1), "Mid/High Crossover", hiCross, 2500.0f, hz));
+    const char* bandNames[] = { "Low ", "Mid ", "High " };
+    for (size_t band = 0; band < dynamis::bandCount; ++band)
+    {
+        const auto& ids = dynamis::bandIds[band];
+        const juce::String name(bandNames[band]);
+        layout.push_back(std::make_unique<APF>(juce::ParameterID(ids[0], 1), name + "Threshold",
+            juce::NormalisableRange<float>(-60.0f, 0.0f, 0.1f), 0.0f, db));
+        layout.push_back(std::make_unique<APF>(juce::ParameterID(ids[1], 1), name + "Ratio", ratioRange, 4.0f,
+            juce::AudioParameterFloatAttributes().withLabel(":1")));
+        layout.push_back(std::make_unique<APF>(juce::ParameterID(ids[2], 1), name + "Knee",
+            juce::NormalisableRange<float>(0.0f, 24.0f, 0.1f), 0.0f, db));
+        layout.push_back(std::make_unique<APF>(juce::ParameterID(ids[3], 1), name + "Attack", attackRange, 10.0f, ms));
+        layout.push_back(std::make_unique<APF>(juce::ParameterID(ids[4], 1), name + "Release", releaseRange, 100.0f, ms));
+        layout.push_back(std::make_unique<APF>(juce::ParameterID(ids[5], 1), name + "Makeup",
+            juce::NormalisableRange<float>(-12.0f, 24.0f, 0.1f), 0.0f, db));
+    }
+
     layout.push_back(std::make_unique<APF>(
         juce::ParameterID(ParameterIds::mix, 1), "Mix",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 35.0f,
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 100.0f,
         juce::AudioParameterFloatAttributes().withLabel("%")
             .withStringFromValueFunction([](float value, int)
             { return juce::String(2.0f * value - 100.0f, 1); })
@@ -674,80 +731,80 @@ TransformAudioProcessor::createParameterLayout()
         juce::ParameterID(ParameterIds::bypass, 1), "Internal Bypass", false));
 
     layout.push_back(std::make_unique<APB>(juce::ParameterID("sequencerMasterEnabled", 1), "Sequencer Master Enabled", true));
-    const auto defaultSteps = transform::sequencer::makeWaveform(transform::sequencer::Waveform::sine, false);
-    for (int bank = 0; bank < transform::sequencer::bankCount; ++bank)
+    const auto defaultSteps = templatefx::sequencer::makeWaveform(templatefx::sequencer::Waveform::sine, false);
+    for (int bank = 0; bank < templatefx::sequencer::bankCount; ++bank)
     {
         const auto bankName = "SEQ " + juce::String(bank + 1);
         layout.push_back(std::make_unique<APB>(
-            juce::ParameterID(transform::sequencer::bankId("sequencerEnabled", bank), 1), bankName + " Enabled", bank == 0));
+            juce::ParameterID(templatefx::sequencer::bankId("sequencerEnabled", bank), 1), bankName + " Enabled", bank == 0));
         layout.push_back(std::make_unique<APB>(
-            juce::ParameterID(transform::sequencer::bankId("sequencerHostSync", bank), 1), bankName + " Host Sync", true));
+            juce::ParameterID(templatefx::sequencer::bankId("sequencerHostSync", bank), 1), bankName + " Host Sync", true));
         layout.push_back(std::make_unique<APC>(
-            juce::ParameterID(transform::sequencer::bankId("sequencerRate", bank), 1), bankName + " Rate",
+            juce::ParameterID(templatefx::sequencer::bankId("sequencerRate", bank), 1), bankName + " Rate",
             juce::StringArray { "1/128", "1/64T", "1/64", "1/32T", "1/32",
                 "1/16T", "1/16", "1/8T", "1/8", "1/4T", "1/4", "1/2T",
                 "1/2", "1/1" }, 6));
         layout.push_back(std::make_unique<API>(
-            juce::ParameterID(transform::sequencer::bankId("sequencerStart", bank), 1), bankName + " Start", 1,
-            transform::sequencer::stepCount - 1, 1));
+            juce::ParameterID(templatefx::sequencer::bankId("sequencerStart", bank), 1), bankName + " Start", 1,
+            templatefx::sequencer::stepCount - 1, 1));
         layout.push_back(std::make_unique<API>(
-            juce::ParameterID(transform::sequencer::bankId("sequencerEnd", bank), 1), bankName + " End", 2,
-            transform::sequencer::stepCount, transform::sequencer::stepCount));
+            juce::ParameterID(templatefx::sequencer::bankId("sequencerEnd", bank), 1), bankName + " End", 2,
+            templatefx::sequencer::stepCount, templatefx::sequencer::stepCount));
         layout.push_back(std::make_unique<APB>(
-            juce::ParameterID(transform::sequencer::bankId("sequencerRangeLink", bank), 1),
+            juce::ParameterID(templatefx::sequencer::bankId("sequencerRangeLink", bank), 1),
             bankName + " Range Link", false));
         layout.push_back(std::make_unique<APC>(
-            juce::ParameterID(transform::sequencer::bankId("sequencerDirection", bank), 1), bankName + " Direction",
+            juce::ParameterID(templatefx::sequencer::bankId("sequencerDirection", bank), 1), bankName + " Direction",
             juce::StringArray { "Forward", "Bounce", "Reverse", "Played", "Random", "Once" },
             0));
         layout.push_back(std::make_unique<APB>(
-            juce::ParameterID(transform::sequencer::bankId("sequencerBipolar", bank), 1), bankName + " Bipolar", false));
+            juce::ParameterID(templatefx::sequencer::bankId("sequencerBipolar", bank), 1), bankName + " Bipolar", false));
         layout.push_back(std::make_unique<APB>(
-            juce::ParameterID(transform::sequencer::bankId("sequencerUnipolarNegative", bank), 1),
+            juce::ParameterID(templatefx::sequencer::bankId("sequencerUnipolarNegative", bank), 1),
             bankName + " Unipolar Negative", false));
         layout.push_back(std::make_unique<APF>(
-            juce::ParameterID(transform::sequencer::bankId("sequencerAttack", bank), 1), bankName + " Attack",
+            juce::ParameterID(templatefx::sequencer::bankId("sequencerAttack", bank), 1), bankName + " Attack",
             juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.0f,
             targetDepthAttributes));
         layout.push_back(std::make_unique<APF>(
-            juce::ParameterID(transform::sequencer::bankId("sequencerRelease", bank), 1), bankName + " Release",
+            juce::ParameterID(templatefx::sequencer::bankId("sequencerRelease", bank), 1), bankName + " Release",
             juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.0f,
             targetDepthAttributes));
         layout.push_back(std::make_unique<APF>(
-            juce::ParameterID(transform::sequencer::bankId("sequencerPeak", bank), 1), bankName + " Depth",
+            juce::ParameterID(templatefx::sequencer::bankId("sequencerPeak", bank), 1), bankName + " Depth",
             juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f), 0.0f,
             sequencerDepthOffsetAttributes));
         layout.push_back(std::make_unique<APF>(
-            juce::ParameterID(transform::sequencer::bankId("sequencerMove", bank), 1), bankName + " Offset",
+            juce::ParameterID(templatefx::sequencer::bankId("sequencerMove", bank), 1), bankName + " Offset",
             juce::NormalisableRange<float>(-1.0f, 1.0f, 0.001f), 0.0f,
             sequencerDepthOffsetAttributes));
-        for (int step = 0; step < transform::sequencer::stepCount; ++step)
+        for (int step = 0; step < templatefx::sequencer::stepCount; ++step)
             layout.push_back(std::make_unique<APF>(
-                juce::ParameterID(transform::sequencer::stepParameterId(step, bank), 1),
+                juce::ParameterID(templatefx::sequencer::stepParameterId(step, bank), 1),
                 bankName + " Step " + juce::String(step + 1),
                 juce::NormalisableRange<float>(0.0f, 1.0f, 0.0001f), defaultSteps[static_cast<size_t>(step)]));
 
         juce::StringArray targetNames { "None" };
-        for (const auto& target : transform::sequencer::targets)
+        for (const auto& target : templatefx::sequencer::targets)
             targetNames.add(target.displayName);
-        for (int slot = 0; slot < transform::sequencer::targetSlotCount; ++slot)
+        for (int slot = 0; slot < templatefx::sequencer::targetSlotCount; ++slot)
         {
             layout.push_back(std::make_unique<APC>(
-                juce::ParameterID(transform::sequencer::targetParameterId(slot, bank), 1),
+                juce::ParameterID(templatefx::sequencer::targetParameterId(slot, bank), 1),
                 bankName + " Target " + juce::String(slot + 1), targetNames, 0,
                 juce::AudioParameterChoiceAttributes().withAutomatable(false)));
             layout.push_back(std::make_unique<APB>(
                 juce::ParameterID(
-                    transform::sequencer::targetEnabledParameterId(slot, bank), 1),
+                    templatefx::sequencer::targetEnabledParameterId(slot, bank), 1),
                 bankName + " Target " + juce::String(slot + 1) + " Enabled", true));
             layout.push_back(std::make_unique<APF>(
                 juce::ParameterID(
-                    transform::sequencer::targetDepthParameterId(slot, bank), 1),
+                    templatefx::sequencer::targetDepthParameterId(slot, bank), 1),
                 bankName + " Target " + juce::String(slot + 1) + " Depth",
                 juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 1.0f,
                 targetDepthAttributes));
             layout.push_back(std::make_unique<APF>(
-                juce::ParameterID(transform::sequencer::targetPhaseParameterId(slot, bank), 1),
+                juce::ParameterID(templatefx::sequencer::targetPhaseParameterId(slot, bank), 1),
                 bankName + " Target " + juce::String(slot + 1) + " Phase",
                 juce::NormalisableRange<float>(0.0f, 1.0f, 1.0f / 360.0f), 0.0f,
                 targetPhaseAttributes));
@@ -765,12 +822,12 @@ TransformAudioProcessor::createParameterLayout()
         "Sequencer Gate Long Length",
         juce::NormalisableRange<float>(0.65f, 0.95f, 0.01f), 0.90f,
         targetDepthAttributes));
-    for (int step = 0; step < transform::sequencer::stepCount; ++step)
+    for (int step = 0; step < templatefx::sequencer::stepCount; ++step)
         layout.push_back(std::make_unique<APC>(
-            juce::ParameterID(transform::sequencer::gateStepParameterId(step), 1),
+            juce::ParameterID(templatefx::sequencer::gateStepParameterId(step), 1),
             "Sequencer Gate Step " + juce::String(step + 1),
             juce::StringArray { "Off", "Short", "Long", "Rest" },
-            static_cast<int>(transform::sequencer::GateStepMode::rest)));
+            static_cast<int>(templatefx::sequencer::GateStepMode::rest)));
     layout.push_back(std::make_unique<APC>(
         juce::ParameterID("sequencerGateMode", 1), "Sequencer Gate Mode",
         juce::StringArray { "Input", "Effect", "Output", "Off" }, 0));
@@ -784,333 +841,106 @@ TransformAudioProcessor::createParameterLayout()
             juce::String(id) == "sequencerGateAttack" ? "Gate Attack" : "Gate Release",
             juce::NormalisableRange<float>(1.0f, 100.0f, 0.1f), 2.0f, gateTimeAttributes));
 
-    // Append new parameters; preserve existing parameter IDs and order.
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("pitchSemitones", 1), "Pitch Shift",
-        juce::NormalisableRange<float>(-24.0f, 24.0f, 1.0f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel("st")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("pitchFine", 1), "Pitch Fine",
-        juce::NormalisableRange<float>(-100.0f, 100.0f, 0.1f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel("ct")));
-    juce::StringArray tuneKeys, tuneScales;
-    for (const auto* name : transform::tune::keyNames) tuneKeys.add(name);
-    for (const auto* name : transform::tune::scaleNames) tuneScales.add(name);
-    layout.push_back(std::make_unique<APC>(
-        juce::ParameterID("tuneKey", 1), "Tune Key", tuneKeys, 0));
-    layout.push_back(std::make_unique<APC>(
-        juce::ParameterID("tuneScale", 1), "Tune Scale", tuneScales, 0));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("tuneAmount", 1), "Tune Amount",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("tuneSpeed", 1), "Tune Speed",
-        juce::NormalisableRange<float>(0.0f, 200.0f, 1.0f), 40.0f,
-        juce::AudioParameterFloatAttributes().withLabel("ms")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("pitchFormant", 1), "Pitch Formant",
-        juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel("st")));
-    for (std::size_t i = 0; i < transform::harmony::voiceCount; ++i)
+    layout.push_back(std::make_unique<APB>(juce::ParameterID("expEnabled", 1), "Expander Enabled", false));
+    layout.push_back(std::make_unique<APB>(juce::ParameterID("expGate", 1), "Noise Gate Mode", false));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("expThreshold", 1), "Expander Threshold",
+        juce::NormalisableRange<float>(-60.0f, 0.0f, 0.1f), -40.0f, db));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("expRatio", 1), "Expander Ratio", ratioRange, 2.0f,
+        juce::AudioParameterFloatAttributes().withLabel(":1")));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("expRange", 1), "Expander Range",
+        juce::NormalisableRange<float>(0.0f, 80.0f, 0.1f), 60.0f, db));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("expAttack", 1), "Expander Attack", attackRange, 5.0f, ms));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("expHold", 1), "Expander Hold",
+        juce::NormalisableRange<float>(0.0f, 500.0f, 0.1f), 30.0f, ms));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("expRelease", 1), "Expander Release", releaseRange, 100.0f, ms));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("expHysteresis", 1), "Expander Hysteresis",
+        juce::NormalisableRange<float>(0.0f, 12.0f, 0.1f), 3.0f, db));
+
+    layout.push_back(std::make_unique<APB>(juce::ParameterID("compRms", 1), "Compressor RMS Detection", false));
+    layout.push_back(std::make_unique<APB>(juce::ParameterID("compExternal", 1), "Compressor External Sidechain", false));
+    layout.push_back(std::make_unique<APB>(juce::ParameterID("compAuto", 1), "Compressor Automatic Makeup", false));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("compScHP", 1), "Sidechain Highpass",
+        juce::NormalisableRange<float>(0.0f, 1000.0f, 1.0f), 0.0f, hz));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("compScLP", 1), "Sidechain Lowpass",
+        juce::NormalisableRange<float>(1000.0f, 20000.0f, 1.0f), 20000.0f, hz));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("compLink", 1), "Compressor Stereo Link",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 100.0f,
+        juce::AudioParameterFloatAttributes().withLabel("%")));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("compDrive", 1), "Compressor Drive",
+        juce::NormalisableRange<float>(0.0f, 24.0f, 0.1f), 0.0f, db));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("compPunch", 1), "Compressor Punch",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("%")));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("compBlend", 1), "Compressor Blend",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 100.0f, juce::AudioParameterFloatAttributes().withLabel("%")));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("limLink", 1), "Limiter Stereo Link",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 100.0f, juce::AudioParameterFloatAttributes().withLabel("%")));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("limHold", 1), "Limiter Hold",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, ms));
+    layout.push_back(std::make_unique<APB>(juce::ParameterID("limAuto", 1), "Limiter Adaptive Release", false));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("expScHP", 1), "Expander Sidechain Highpass",
+        juce::NormalisableRange<float>(0.0f, 1000.0f, 1.0f), 0.0f, hz));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("expScLP", 1), "Expander Sidechain Lowpass",
+        juce::NormalisableRange<float>(1000.0f, 20000.0f, 1.0f), 20000.0f, hz));
+    layout.push_back(std::make_unique<APB>(juce::ParameterID("expExternal", 1), "Expander External Sidechain", false));
+    for (size_t band = 0; band < dynamis::bandCount; ++band)
     {
-        const auto& voice = transform::harmony::info[i];
-        const auto name = juce::String("Harmony ") + juce::String(static_cast<int>(i + 1));
-        layout.push_back(std::make_unique<APB>(juce::ParameterID(transform::harmony::powerIds[i], 1), name + " Enabled", true));
-        layout.push_back(std::make_unique<APF>(
-            juce::ParameterID(voice.intervalId, 1), name + " Interval",
-            juce::NormalisableRange<float>(-24.0f, 24.0f, 1.0f), voice.defaultInterval,
-            juce::AudioParameterFloatAttributes().withLabel("st")));
-        layout.push_back(std::make_unique<APF>(
-            juce::ParameterID(voice.panId, 1), name + " Pan",
-            juce::NormalisableRange<float>(-100.0f, 100.0f, 1.0f), 0.0f, percentageAttributes));
-        layout.push_back(std::make_unique<APF>(
-            juce::ParameterID(voice.levelId, 1), name + " Level",
-            juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-        layout.push_back(std::make_unique<APF>(juce::ParameterID(voice.formantId, 1), name + " Formant",
-            juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("st")));
-        layout.push_back(std::make_unique<APF>(juce::ParameterID(voice.humanId, 1), name + " Humanise",
-            juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-        layout.push_back(std::make_unique<APF>(juce::ParameterID(voice.delayId, 1), name + " Delay",
-            juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("ms")));
+        const juce::String bandName(dynamis::bandFullNames[band]);
+        layout.push_back(std::make_unique<APB>(juce::ParameterID(dynamis::bandBypassIds[band], 1), bandName + " Bypass", false));
+        layout.push_back(std::make_unique<APB>(juce::ParameterID(dynamis::bandSoloIds[band], 1), bandName + " Solo", false));
     }
-    juce::StringArray harmonyModes;
-    for (const auto* name : transform::harmony::modeNames) harmonyModes.add(name);
-    layout.push_back(std::make_unique<APC>(juce::ParameterID("harmonyMode", 1), "Harmony Mode", harmonyModes, 0));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("freqShift", 1), "Freq Shift",
-        juce::NormalisableRange<float>(-2000.0f, 2000.0f, 0.1f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel("Hz")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("freqOffset", 1), "Freq Stereo Offset",
-        juce::NormalisableRange<float>(-1000.0f, 1000.0f, 0.1f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel("Hz")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("freqFeedback", 1), "Freq Feedback",
-        juce::NormalisableRange<float>(0.0f, 95.0f, 0.1f), 0.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("freqDelay", 1), "Freq Feedback Delay",
-        juce::NormalisableRange<float>(1.0f, 100.0f, 0.1f), 20.0f,
-        juce::AudioParameterFloatAttributes().withLabel("ms")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("freqBlend", 1), "Freq Blend",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 100.0f, percentageAttributes));
-    juce::StringArray freqModes;
-    for (const auto* name : transform::freq::modeNames) freqModes.add(name);
-    layout.push_back(std::make_unique<APC>(
-        juce::ParameterID("freqMode", 1), "Freq Sideband", freqModes, 0));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("freqModRate", 1), "Freq Mod Rate",
-        juce::NormalisableRange<float>(0.05f, 20.0f, 0.01f, 0.4f), 1.0f, juce::AudioParameterFloatAttributes().withLabel("Hz")));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("freqModDepth", 1), "Freq Mod Depth",
-        juce::NormalisableRange<float>(0.0f, 1000.0f, 0.1f, 0.5f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("Hz")));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("freqPhase", 1), "Freq Phase",
-        juce::NormalisableRange<float>(-180.0f, 180.0f, 1.0f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("deg")));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("freqCutoff", 1), "Freq Feedback LP",
-        juce::NormalisableRange<float>(100.0f, 20000.0f, 1.0f, 0.4f), 12000.0f, juce::AudioParameterFloatAttributes().withLabel("Hz")));
-    layout.push_back(std::make_unique<APB>(juce::ParameterID("freqSync", 1), "Freq Delay Sync", false));
-    layout.push_back(std::make_unique<APB>(juce::ParameterID("freqRelative", 1), "Freq Relative Shift", false));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("freqRelativeShift", 1), "Freq Relative Amount",
-        juce::NormalisableRange<float>(-200.0f, 200.0f, 0.1f), 0.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("freqDivision", 1), "Freq Delay Division",
-        juce::NormalisableRange<float>(1.0f, 8.0f, 1.0f), 3.0f));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("freezePitch", 1), "Freeze Pitch",
-        juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel("st")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("freezeSize", 1), "Freeze Size",
-        juce::NormalisableRange<float>(20.0f, 500.0f, 1.0f), 100.0f,
-        juce::AudioParameterFloatAttributes().withLabel("ms")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("freezePosition", 1), "Freeze Position",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("freezeBlend", 1), "Freeze Blend",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 100.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("freezeDensity", 1), "Freeze Density",
-        juce::NormalisableRange<float>(2.0f, 8.0f, 1.0f), 2.0f, juce::AudioParameterFloatAttributes().withLabel("gr")));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("freezeSmooth", 1), "Freeze Smooth",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 100.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("freezeDrift", 1), "Freeze Drift",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("freezeCapture", 1), "Freeze Capture",
-        juce::NormalisableRange<float>(100.0f, 8000.0f, 1.0f, 0.5f), 2000.0f, juce::AudioParameterFloatAttributes().withLabel("ms")));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("freezeFormant", 1), "Freeze Formant",
-        juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("st")));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("freezeAttack", 1), "Freeze Attack",
-        juce::NormalisableRange<float>(1.0f, 500.0f, 1.0f, 0.5f), 15.0f, juce::AudioParameterFloatAttributes().withLabel("ms")));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("freezeRelease", 1), "Freeze Release",
-        juce::NormalisableRange<float>(1.0f, 1000.0f, 1.0f, 0.5f), 15.0f, juce::AudioParameterFloatAttributes().withLabel("ms")));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("freezeGlide", 1), "Freeze Glide",
-        juce::NormalisableRange<float>(0.0f, 500.0f, 1.0f, 0.5f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("ms")));
-    for (const auto& p : transform::grain::info)
-    {
-        const auto range = juce::NormalisableRange<float>(p.low, p.high, p.step, p.skew);
-        if (juce::String(p.id) == "grainSync")
-        {
-            layout.push_back(std::make_unique<APB>(juce::ParameterID(p.id, 1), "Grain Density Sync", false));
-            continue;
-        }
-        const bool grainDivision = juce::String(p.id) == "grainDivision";
-        const bool grainSnap = juce::String(p.id) == "grainSnap";
-        auto attributes = juce::AudioParameterFloatAttributes().withLabel(p.unit);
-        if (grainDivision || grainSnap)
-            attributes = attributes.withStringFromValueFunction([grainDivision](float value, int)
-            {
-                const auto index = static_cast<std::size_t>(juce::jlimit(grainDivision ? 1 : 0, grainDivision ? transform::grain::divisionCount : 7, juce::roundToInt(value)));
-                return juce::String(grainDivision ? transform::grain::divisionNames[index - 1] : transform::grain::snapNames[index]);
-            }).withValueFromStringFunction([grainDivision](const juce::String& text)
-            {
-                for (int i = grainDivision ? 1 : 0; i <= (grainDivision ? transform::grain::divisionCount : 7); ++i)
-                    if (text.trim().equalsIgnoreCase(grainDivision ? transform::grain::divisionNames[static_cast<std::size_t>(i - 1)] : transform::grain::snapNames[static_cast<std::size_t>(i)]))
-                        return static_cast<float>(i);
-                return grainDivision ? static_cast<float>(transform::grain::defaultDivision) : 0.0f;
-            });
-        layout.push_back(std::make_unique<APF>(juce::ParameterID(p.id, 1), grainDivision ? juce::String("Grain Density Division") : juce::String("Grain ") + transform::grain::helpName(p), range, p.initial, attributes));
-    }
-    juce::StringArray freezeVoiceModes;
-    for (const auto* name : transform::freeze::voiceModeNames) freezeVoiceModes.add(name);
-    layout.push_back(std::make_unique<APC>(juce::ParameterID("freezeVoiceMode", 1), "Freeze Voice Mode", freezeVoiceModes, 0));
-    juce::StringArray freezeAlgorithms;
-    for (const auto* name : transform::freeze::algorithmNames) freezeAlgorithms.add(name);
-    layout.push_back(std::make_unique<APC>(juce::ParameterID("freezeAlgorithm", 1), "Freeze Algorithm", freezeAlgorithms, 0));
-    juce::StringArray freezeModes, freezeDirections;
-    for (const auto* name : transform::freeze::modeNames) freezeModes.add(name);
-    for (const auto* name : transform::freeze::directionNames) freezeDirections.add(name);
-    layout.push_back(std::make_unique<APC>(
-        juce::ParameterID("freezeMode", 1), "Freeze Mode", freezeModes, 0));
-    layout.push_back(std::make_unique<APC>(
-        juce::ParameterID("freezeDirection", 1), "Freeze Direction", freezeDirections, 0));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("morphHarmonics", 1), "Morph Harmonics",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 50.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("morphTimbre", 1), "Morph Timbre",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 50.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("morphSub", 1), "Morph Sub",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("morphResponse", 1), "Morph Response",
-        juce::NormalisableRange<float>(5.0f, 200.0f, 1.0f), 30.0f, juce::AudioParameterFloatAttributes().withLabel("ms")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("morphBlend", 1), "Morph Blend",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("morphDensity", 1), "Morph Density",
-        juce::NormalisableRange<float>(1.0f, 16.0f, 1.0f), 6.0f));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("morphSmear", 1), "Morph Smear",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("morphModRate", 1), "Morph Mod Rate",
-        juce::NormalisableRange<float>(0.05f, 20.0f, 0.01f, 0.5f), 1.0f, juce::AudioParameterFloatAttributes().withLabel("Hz")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("morphModDepth", 1), "Morph Mod Depth",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-    juce::StringArray morphModes;
-    for (const auto* name : transform::morph::modeNames) morphModes.add(name);
-    layout.push_back(std::make_unique<juce::AudioParameterChoice>(
-        juce::ParameterID("morphMode", 1), "Morph Mode", morphModes, 0));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("vocoderAttack", 1), "Vocoder Attack",
-        juce::NormalisableRange<float>(1.0f, 100.0f, 1.0f), 5.0f, juce::AudioParameterFloatAttributes().withLabel("ms")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("vocoderRelease", 1), "Vocoder Release",
-        juce::NormalisableRange<float>(10.0f, 500.0f, 1.0f), 45.0f, juce::AudioParameterFloatAttributes().withLabel("ms")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("vocoderFormant", 1), "Vocoder Formant",
-        juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("st")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("vocoderWidth", 1), "Vocoder Width",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 100.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("vocoderNoise", 1), "Vocoder Noise",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("vocoderBlend", 1), "Vocoder Blend",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("vocoderBandwidth", 1), "Vocoder Bandwidth",
-        juce::NormalisableRange<float>(50.0f, 200.0f, 0.1f), 100.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("vocoderDetune", 1), "Vocoder Detune",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("ct")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("vocoderUnvoiced", 1), "Vocoder Unvoiced",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 65.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("vocoderShift", 1), "Vocoder Shift",
-        juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("st")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("vocoderContour", 1), "Vocoder Contour",
-        juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("dB")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("vocoderCompand", 1), "Vocoder Compand",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("vocoderModIn", 1), "Vocoder Modulator Input",
-        juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("dB")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("vocoderCarIn", 1), "Vocoder Carrier Input",
-        juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("dB")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("vocoderHarmonic", 1), "Vocoder Harmonic",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("vocoderSub", 1), "Vocoder Sub",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-    juce::StringArray vocoderCarriers, vocoderBandChoices;
-    for (const auto* name : transform::vocoder::carrierNames) vocoderCarriers.add(name);
-    for (const auto* name : transform::vocoder::bandNames) vocoderBandChoices.add(name);
-    layout.push_back(std::make_unique<APC>(juce::ParameterID("vocoderCarrier", 1), "Vocoder Carrier", vocoderCarriers, 0));
-    layout.push_back(std::make_unique<APC>(juce::ParameterID("vocoderBands", 1), "Vocoder Bands", vocoderBandChoices, 3));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("deEssFrequency", 1), "De-ess Frequency",
-        juce::NormalisableRange<float>(2000.0f, 12000.0f, 1.0f), 6500.0f, juce::AudioParameterFloatAttributes().withLabel("Hz")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("deEssThreshold", 1), "De-ess Threshold",
-        juce::NormalisableRange<float>(-60.0f, 0.0f, 0.1f), -24.0f, juce::AudioParameterFloatAttributes().withLabel("dB")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("deEssRange", 1), "De-ess Range",
-        juce::NormalisableRange<float>(0.0f, 24.0f, 0.1f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("dB")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("deEssAttack", 1), "De-ess Attack",
-        juce::NormalisableRange<float>(0.1f, 20.0f, 0.1f), 2.0f, juce::AudioParameterFloatAttributes().withLabel("ms")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("deEssRelease", 1), "De-ess Release",
-        juce::NormalisableRange<float>(10.0f, 500.0f, 1.0f), 80.0f, juce::AudioParameterFloatAttributes().withLabel("ms")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("deEssBandwidth", 1), "De-ess Bandwidth",
-        juce::NormalisableRange<float>(25.0f, 200.0f, 0.1f), 100.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("deEssAdaptive", 1), "De-ess Adaptive",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-    juce::StringArray deEssModes, deEssMonitors;
-    for (const auto* name : transform::deess::modeNames) deEssModes.add(name);
-    for (const auto* name : transform::deess::monitorNames) deEssMonitors.add(name);
-    layout.push_back(std::make_unique<APC>(juce::ParameterID("deEssMode", 1), "De-ess Mode", deEssModes, 0));
-    layout.push_back(std::make_unique<APC>(juce::ParameterID("deEssMonitor", 1), "De-ess Monitor", deEssMonitors, 0));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("channelGate", 1), "Channel Gate",
-        juce::NormalisableRange<float>(-80.0f, -20.0f, 0.1f), -80.0f, juce::AudioParameterFloatAttributes().withLabel("dB")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("channelComp", 1), "Channel Compressor",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("channelLowCut", 1), "Channel Low Cut",
-        juce::NormalisableRange<float>(0.0f, 300.0f, 1.0f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("Hz")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("channelLow", 1), "Channel Low",
-        juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("dB")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("channelMid", 1), "Channel Mid",
-        juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("dB")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("channelHigh", 1), "Channel High",
-        juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("dB")));
-    layout.push_back(std::make_unique<APF>(
-        juce::ParameterID("channelPresence", 1), "Channel Presence",
-        juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("dB")));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("channelThreshold", 1), "Channel Threshold",
-        juce::NormalisableRange<float>(-60.0f, 0.0f, 0.1f), -42.0f, juce::AudioParameterFloatAttributes().withLabel("dB")));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("channelRatio", 1), "Channel Ratio",
-        juce::NormalisableRange<float>(1.0f, 20.0f, 0.1f), 8.0f, juce::AudioParameterFloatAttributes().withLabel(":1")));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("channelAttack", 1), "Channel Attack",
-        juce::NormalisableRange<float>(0.1f, 100.0f, 0.1f), 3.0f, juce::AudioParameterFloatAttributes().withLabel("ms")));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("channelRelease", 1), "Channel Release",
-        juce::NormalisableRange<float>(10.0f, 1000.0f, 1.0f), 100.0f, juce::AudioParameterFloatAttributes().withLabel("ms")));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("channelSaturation", 1), "Channel Saturation",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("tuneTolerance", 1), "Tune Tolerance",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("ct")));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("tuneVibrato", 1), "Tune Vibrato",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("tuneReference", 1), "Tune Reference",
-        juce::NormalisableRange<float>(400.0f, 480.0f, 0.1f), 440.0f, juce::AudioParameterFloatAttributes().withLabel("Hz")));
-    for (std::size_t i = 0; i < transform::tune::customIds.size(); ++i)
-        layout.push_back(std::make_unique<juce::AudioParameterBool>(
-            juce::ParameterID(transform::tune::customIds[i], 1),
-            juce::String("Tune Note ") + transform::tune::keyNames[i], true));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("pitchPreserve", 1), "Pitch Preserve",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("pitchGlide", 1), "Pitch Glide",
-        juce::NormalisableRange<float>(0.0f, 500.0f, 1.0f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("ms")));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("pitchDetune", 1), "Pitch Detune",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, juce::AudioParameterFloatAttributes().withLabel("ct")));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("pitchTransient", 1), "Pitch Transient",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("pitchBlend", 1), "Pitch Blend",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 100.0f, percentageAttributes));
-    layout.push_back(std::make_unique<APF>(juce::ParameterID("pitchFeedback", 1), "Pitch Feedback",
-        juce::NormalisableRange<float>(0.0f, 95.0f, 0.1f), 0.0f, percentageAttributes));
-    juce::StringArray pitchAlgorithms;
-    for (const auto* name : transform::pitch::algorithmNames) pitchAlgorithms.add(name);
-    layout.push_back(std::make_unique<juce::AudioParameterChoice>(
-        juce::ParameterID("pitchAlgorithm", 1), "Pitch Algorithm", pitchAlgorithms, 0));
+    for (size_t band = 0; band < dynamis::bandCount; ++band)
+        layout.push_back(std::make_unique<APC>(juce::ParameterID(dynamis::bandModeIds[band], 1),
+            juce::String(dynamis::bandFullNames[band]) + " Compression Direction",
+            juce::StringArray { "Downward", "Upward", "Both" }, 0));
+    layout.push_back(std::make_unique<APC>(juce::ParameterID("mbSlope", 1), "Low/Mid Crossover Slope",
+        juce::StringArray { "6 dB/oct", "12 dB/oct", "24 dB/oct" }, 0));
+    for (size_t band = 0; band < dynamis::bandCount; ++band)
+        layout.push_back(std::make_unique<APB>(juce::ParameterID(dynamis::bandRmsIds[band], 1),
+            juce::String(dynamis::bandFullNames[band]) + " RMS Detection", false));
+    layout.push_back(std::make_unique<APB>(juce::ParameterID("compAutoRelease", 1),
+        "Compressor Automatic Release", false));
+    // Follow Low (index 0) preserves every existing preset and automation
+    // lane using the previous shared mbSlope parameter.
+    layout.push_back(std::make_unique<APC>(juce::ParameterID("mbHighSlope", 1), "Mid/High Crossover Slope",
+        juce::StringArray { "Follow Low", "6 dB/oct", "12 dB/oct", "24 dB/oct" }, 0));
+    for (size_t band = 0; band < dynamis::bandCount; ++band)
+        layout.push_back(std::make_unique<APC>(juce::ParameterID(dynamis::bandLinkIds[band], 1),
+            juce::String(dynamis::bandFullNames[band]) + " Stereo Link",
+            juce::StringArray { "0%", "25%", "50%", "75%", "100%" }, 4));
+    layout.push_back(std::make_unique<APC>(juce::ParameterID("limLookahead", 1), "Limiter Lookahead",
+        juce::StringArray { "Off", "1 ms", "2 ms", "5 ms", "10 ms" }, 0));
+    layout.push_back(std::make_unique<APC>(juce::ParameterID("limOversampling", 1), "Limiter Oversampling",
+        juce::StringArray { "Off", "2x", "4x", "8x" }, 0));
+    layout.push_back(std::make_unique<APB>(juce::ParameterID("limTruePeak", 1), "Limiter True Peak", false));
+    // Append rather than inserting into the existing six-control band groups.
+    // All released parameter and sequencer target indices remain unchanged.
+    for (size_t band = 0; band < dynamis::bandCount; ++band)
+        layout.push_back(std::make_unique<APF>(juce::ParameterID(dynamis::bandMixIds[band], 1),
+            juce::String(dynamis::bandFullNames[band]) + " Mix",
+            juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 100.0f,
+            juce::AudioParameterFloatAttributes().withLabel("%")
+                .withStringFromValueFunction([](float value, int)
+                { return juce::String(2.0f * value - 100.0f, 1); })
+                .withValueFromStringFunction([](const juce::String& text)
+                { return juce::jlimit(0.0f, 100.0f, 50.0f + 0.5f * text.getFloatValue()); })));
+    for (size_t band = 0; band < dynamis::bandCount; ++band)
+        layout.push_back(std::make_unique<APB>(juce::ParameterID(dynamis::bandAutoReleaseIds[band], 1),
+            juce::String(dynamis::bandFullNames[band]) + " Automatic Release", false));
+    layout.push_back(std::make_unique<APB>(juce::ParameterID("expRms", 1), "Expander RMS Detection", false));
+    layout.push_back(std::make_unique<APB>(juce::ParameterID("expAutoRelease", 1), "Expander Automatic Release", false));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("expLink", 1), "Expander Stereo Link",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 100.0f,
+        juce::AudioParameterFloatAttributes().withLabel("%")));
+    layout.push_back(std::make_unique<APC>(juce::ParameterID("expKnee", 1), "Expander Knee",
+        juce::StringArray { "Off", "3 dB", "6 dB", "12 dB" }, 0));
+    juce::StringArray orderNames;
+    for (const auto* name : dynamis::fxOrderNames) orderNames.add(name);
+    layout.push_back(std::make_unique<APC>(juce::ParameterID("fxOrder", 1), "FX Processing Order",
+        orderNames, 0, juce::AudioParameterChoiceAttributes().withAutomatable(false)));
     return { layout.begin(), layout.end() };
 }
 
-void TransformAudioProcessor::bindParameterPointers()
+void DynamisAudioProcessor::bindParameterPointers()
 {
     const auto bind = [this](const juce::String& id)
     {
@@ -1118,91 +948,97 @@ void TransformAudioProcessor::bindParameterPointers()
         jassert(value != nullptr);
         return value;
     };
-    for (size_t i = 0; i < transform::modules::count; ++i)
-        raw.moduleEnabled[i] = bind(transform::modules::info[i].parameterId);
-    raw.pitchSemitones = bind("pitchSemitones");
-    raw.pitchFine = bind("pitchFine");
-    raw.pitchFormant = bind("pitchFormant");
-    raw.pitchExtra = { bind("pitchPreserve"), bind("pitchGlide"), bind("pitchDetune"), bind("pitchTransient"),
-                       bind("pitchBlend"), bind("pitchFeedback") };
-    raw.pitchAlgorithm = bind("pitchAlgorithm");
-    for (std::size_t i = 0; i < transform::harmony::voiceCount; ++i)
+    raw.threshold = bind("threshold");
+    raw.ratio = bind("ratio");
+    raw.knee = bind("knee");
+    raw.compAttack = bind("compAttack");
+    raw.compRelease = bind("compRelease");
+    raw.makeup = bind("makeup");
+    raw.compEnabled = bind("compEnabled");
+    raw.compRms = bind("compRms");
+    raw.compExternal = bind("compExternal");
+    raw.compAuto = bind("compAuto");
+    raw.compAutoRelease = bind("compAutoRelease");
+    raw.compScHP = bind("compScHP");
+    raw.compScLP = bind("compScLP");
+    raw.compLink = bind("compLink");
+    raw.compDrive = bind("compDrive");
+    raw.compPunch = bind("compPunch");
+    raw.compBlend = bind("compBlend");
+    raw.expEnabled = bind("expEnabled");
+    raw.expGate = bind("expGate");
+    raw.expScHP = bind("expScHP");
+    raw.expScLP = bind("expScLP");
+    raw.expExternal = bind("expExternal");
+    raw.expRms = bind("expRms");
+    raw.expAutoRelease = bind("expAutoRelease");
+    raw.expLink = bind("expLink");
+    raw.expKnee = bind("expKnee");
+    const char* expIds[] = { "expThreshold", "expRatio", "expRange", "expAttack", "expHold", "expRelease", "expHysteresis" };
+    for (size_t i = 0; i < raw.expParams.size(); ++i) raw.expParams[i] = bind(expIds[i]);
+    raw.mbEnabled = bind("mbEnabled");
+    raw.mbLowCross = bind("mbLowCross");
+    raw.mbHighCross = bind("mbHighCross");
+    raw.mbSlope = bind("mbSlope");
+    raw.mbHighSlope = bind("mbHighSlope");
+    for (size_t band = 0; band < dynamis::bandCount; ++band)
     {
-        const auto& voice = transform::harmony::info[i];
-        raw.harmonyPower[i] = bind(transform::harmony::powerIds[i]);
-        raw.harmony[i] = { bind(voice.intervalId), bind(voice.panId), bind(voice.levelId), bind(voice.formantId), bind(voice.humanId), bind(voice.delayId) };
+        for (size_t control = 0; control < dynamis::bandControls; ++control)
+            raw.mbBands[band][control] = bind(dynamis::bandIds[band][control]);
+        raw.mbBypass[band] = bind(dynamis::bandBypassIds[band]);
+        raw.mbSolo[band] = bind(dynamis::bandSoloIds[band]);
+        raw.mbModes[band] = bind(dynamis::bandModeIds[band]);
+        raw.mbRms[band] = bind(dynamis::bandRmsIds[band]);
+        raw.mbLink[band] = bind(dynamis::bandLinkIds[band]);
+        raw.mbMix[band] = bind(dynamis::bandMixIds[band]);
+        raw.mbAutoRelease[band] = bind(dynamis::bandAutoReleaseIds[band]);
     }
-    raw.freq = { bind("freqShift"), bind("freqOffset"), bind("freqFeedback"), bind("freqDelay"), bind("freqBlend") };
-    raw.freqMode = bind("freqMode");
-    raw.freqExtra = { bind("freqModRate"), bind("freqModDepth"), bind("freqPhase"), bind("freqCutoff") };
-    raw.freqSync = bind("freqSync");
-    raw.freqRelative = bind("freqRelative");
-    raw.freqRelativeShift = bind("freqRelativeShift");
-    raw.freqDivision = bind("freqDivision");
-    raw.harmonyMode = bind("harmonyMode");
-    for (std::size_t i = 0; i < raw.grain.size(); ++i) raw.grain[i] = bind(transform::grain::info[i].id);
-    raw.freeze = { bind("freezePitch"), bind("freezeSize"), bind("freezePosition"), bind("freezeBlend") };
-    raw.freezeExtra = { bind("freezeDensity"), bind("freezeSmooth"), bind("freezeDrift"), bind("freezeCapture") };
-    raw.freezeMode = bind("freezeMode");
-    raw.freezeDirection = bind("freezeDirection");
-    raw.freezeAlgorithm = bind("freezeAlgorithm");
-    raw.freezeVoiceMode = bind("freezeVoiceMode"); raw.freezeGlide = bind("freezeGlide");
-    raw.freezeCreative = { bind("freezeFormant"), bind("freezeAttack"), bind("freezeRelease") };
-    raw.morph = { bind("morphHarmonics"), bind("morphTimbre"), bind("morphSub"), bind("morphResponse"), bind("morphBlend") };
-    raw.morphExtra = { bind("morphDensity"), bind("morphSmear"), bind("morphModRate"), bind("morphModDepth") };
-    raw.morphMode = bind("morphMode");
-    raw.vocoder = { bind("vocoderAttack"), bind("vocoderRelease"), bind("vocoderFormant"), bind("vocoderWidth"), bind("vocoderNoise"), bind("vocoderBlend") };
-    raw.vocoderExtra = { bind("vocoderBandwidth"), bind("vocoderDetune"), bind("vocoderUnvoiced") };
-    raw.vocoderCarrier = bind("vocoderCarrier");
-    raw.vocoderTone = { bind("vocoderShift"), bind("vocoderContour"), bind("vocoderCompand"), bind("vocoderModIn"), bind("vocoderCarIn"), bind("vocoderHarmonic"), bind("vocoderSub") };
-    raw.vocoderBands = bind("vocoderBands");
-    raw.deEss = { bind("deEssFrequency"), bind("deEssThreshold"), bind("deEssRange"), bind("deEssAttack"), bind("deEssRelease"), bind("deEssBandwidth"), bind("deEssAdaptive") };
-    raw.deEssMode = bind("deEssMode");
-    raw.deEssMonitor = bind("deEssMonitor");
-    raw.channel = { bind("channelGate"), bind("channelComp"), bind("channelLowCut"), bind("channelLow"), bind("channelMid"), bind("channelHigh"), bind("channelPresence"), bind("channelThreshold"), bind("channelRatio"), bind("channelAttack"), bind("channelRelease"), bind("channelSaturation") };
-    raw.tuneKey = bind("tuneKey");
-    raw.tuneScale = bind("tuneScale");
-    raw.tuneAmount = bind("tuneAmount");
-    raw.tuneSpeed = bind("tuneSpeed");
-    raw.tuneTolerance = bind("tuneTolerance");
-    raw.tuneVibrato = bind("tuneVibrato");
-    raw.tuneReference = bind("tuneReference");
-    for (std::size_t i = 0; i < raw.tuneCustom.size(); ++i) raw.tuneCustom[i] = bind(transform::tune::customIds[i]);
+    raw.limEnabled = bind("limEnabled");
+    raw.limThreshold = bind("limThreshold");
+    raw.limCeiling = bind("limCeiling");
+    raw.limRelease = bind("limRelease");
+    raw.limLink = bind("limLink");
+    raw.limHold = bind("limHold");
+    raw.limAuto = bind("limAuto");
+    raw.limLookahead = bind("limLookahead");
+    raw.limOversampling = bind("limOversampling");
+    raw.limTruePeak = bind("limTruePeak");
+    raw.fxOrder = bind("fxOrder");
     raw.mix = bind(ParameterIds::mix);
     raw.output = bind(ParameterIds::output);
     raw.bypass = bind(ParameterIds::bypass);
     masterSequencerEnabled = bind("sequencerMasterEnabled");
-    for (int bank = 0; bank < transform::sequencer::bankCount; ++bank)
+    for (int bank = 0; bank < templatefx::sequencer::bankCount; ++bank)
     {
         auto& bankRaw = bank == 0 ? raw : extraBanks[static_cast<size_t>(bank - 1)];
-        bankRaw.sequencerEnabled = bind(transform::sequencer::bankId("sequencerEnabled", bank));
-        bankRaw.sequencerHostSync = bind(transform::sequencer::bankId("sequencerHostSync", bank));
-        bankRaw.sequencerRate = bind(transform::sequencer::bankId("sequencerRate", bank));
-        bankRaw.sequencerStart = bind(transform::sequencer::bankId("sequencerStart", bank));
-        bankRaw.sequencerEnd = bind(transform::sequencer::bankId("sequencerEnd", bank));
-        bankRaw.sequencerDirection = bind(transform::sequencer::bankId("sequencerDirection", bank));
-        bankRaw.sequencerBipolar = bind(transform::sequencer::bankId("sequencerBipolar", bank));
-        bankRaw.sequencerUnipolarNegative = bind(transform::sequencer::bankId("sequencerUnipolarNegative", bank));
-        bankRaw.sequencerAttack = bind(transform::sequencer::bankId("sequencerAttack", bank));
-        bankRaw.sequencerRelease = bind(transform::sequencer::bankId("sequencerRelease", bank));
-        bankRaw.sequencerPeak = bind(transform::sequencer::bankId("sequencerPeak", bank));
-        bankRaw.sequencerMove = bind(transform::sequencer::bankId("sequencerMove", bank));
-        for (int step = 0; step < transform::sequencer::stepCount; ++step)
+        bankRaw.sequencerEnabled = bind(templatefx::sequencer::bankId("sequencerEnabled", bank));
+        bankRaw.sequencerHostSync = bind(templatefx::sequencer::bankId("sequencerHostSync", bank));
+        bankRaw.sequencerRate = bind(templatefx::sequencer::bankId("sequencerRate", bank));
+        bankRaw.sequencerStart = bind(templatefx::sequencer::bankId("sequencerStart", bank));
+        bankRaw.sequencerEnd = bind(templatefx::sequencer::bankId("sequencerEnd", bank));
+        bankRaw.sequencerDirection = bind(templatefx::sequencer::bankId("sequencerDirection", bank));
+        bankRaw.sequencerBipolar = bind(templatefx::sequencer::bankId("sequencerBipolar", bank));
+        bankRaw.sequencerUnipolarNegative = bind(templatefx::sequencer::bankId("sequencerUnipolarNegative", bank));
+        bankRaw.sequencerAttack = bind(templatefx::sequencer::bankId("sequencerAttack", bank));
+        bankRaw.sequencerRelease = bind(templatefx::sequencer::bankId("sequencerRelease", bank));
+        bankRaw.sequencerPeak = bind(templatefx::sequencer::bankId("sequencerPeak", bank));
+        bankRaw.sequencerMove = bind(templatefx::sequencer::bankId("sequencerMove", bank));
+        for (int step = 0; step < templatefx::sequencer::stepCount; ++step)
         {
             const auto index = static_cast<size_t>(step);
             bankRaw.sequencerSteps[index] = bind(
-                transform::sequencer::stepParameterId(step, bank));
+                templatefx::sequencer::stepParameterId(step, bank));
         }
-        for (int slot = 0; slot < transform::sequencer::targetSlotCount; ++slot)
+        for (int slot = 0; slot < templatefx::sequencer::targetSlotCount; ++slot)
         {
             const auto index = static_cast<size_t>(slot);
             bankRaw.sequencerTargets[index] = bind(
-                transform::sequencer::targetParameterId(slot, bank));
+                templatefx::sequencer::targetParameterId(slot, bank));
             bankRaw.sequencerTargetEnabled[index] = bind(
-                transform::sequencer::targetEnabledParameterId(slot, bank));
+                templatefx::sequencer::targetEnabledParameterId(slot, bank));
             bankRaw.sequencerTargetDepth[index] = bind(
-                transform::sequencer::targetDepthParameterId(slot, bank));
-            bankRaw.sequencerTargetPhase[index] = bind(transform::sequencer::targetPhaseParameterId(slot, bank));
+                templatefx::sequencer::targetDepthParameterId(slot, bank));
+            bankRaw.sequencerTargetPhase[index] = bind(templatefx::sequencer::targetPhaseParameterId(slot, bank));
         }
     }
     raw.sequencerGateShortLength = bind("sequencerGateShortLength");
@@ -1210,24 +1046,24 @@ void TransformAudioProcessor::bindParameterPointers()
     raw.sequencerGateAttack = bind("sequencerGateAttack");
     raw.sequencerGateRelease = bind("sequencerGateRelease");
     raw.sequencerGateMode = bind("sequencerGateMode");
-    for (int step = 0; step < transform::sequencer::stepCount; ++step)
-        raw.sequencerGateSteps[static_cast<size_t>(step)] = bind(transform::sequencer::gateStepParameterId(step));
-    for (size_t target = 0; target < transform::sequencer::targets.size(); ++target)
+    for (int step = 0; step < templatefx::sequencer::stepCount; ++step)
+        raw.sequencerGateSteps[static_cast<size_t>(step)] = bind(templatefx::sequencer::gateStepParameterId(step));
+    for (size_t target = 0; target < templatefx::sequencer::targets.size(); ++target)
         sequencerTargetParameters[target] = parameters.getParameter(
-            transform::sequencer::targets[target].parameterId);
+            templatefx::sequencer::targets[target].parameterId);
 }
 
-float TransformAudioProcessor::load(const std::atomic<float>* value) noexcept
+float DynamisAudioProcessor::load(const std::atomic<float>* value) noexcept
 {
     const float loaded = value != nullptr
         ? value->load(std::memory_order_relaxed) : 0.0f;
     return std::isfinite(loaded) ? loaded : 0.0f;
 }
 
-transform::sequencer::TargetLayout TransformAudioProcessor::sequencerTargetLayout() const noexcept
+templatefx::sequencer::TargetLayout DynamisAudioProcessor::sequencerTargetLayout() const noexcept
 {
-    transform::sequencer::TargetLayout layout;
-    for (int bank = 0; bank < transform::sequencer::bankCount; ++bank)
+    templatefx::sequencer::TargetLayout layout;
+    for (int bank = 0; bank < templatefx::sequencer::bankCount; ++bank)
     {
         const auto& bankRaw = bankPointers(bank);
         for (size_t slot = 0; slot < bankRaw.sequencerTargets.size(); ++slot)
@@ -1236,9 +1072,9 @@ transform::sequencer::TargetLayout TransformAudioProcessor::sequencerTargetLayou
     return layout;
 }
 
-bool TransformAudioProcessor::validateSequencerTargetState(const juce::ValueTree& state)
+bool DynamisAudioProcessor::validateSequencerTargetState(const juce::ValueTree& state)
 {
-    using namespace transform::sequencer;
+    using namespace templatefx::sequencer;
     TargetLayout layout;
     for (int bank = 0; bank < bankCount; ++bank)
         for (int slot = 0; slot < targetSlotCount; ++slot)
@@ -1264,22 +1100,22 @@ bool TransformAudioProcessor::validateSequencerTargetState(const juce::ValueTree
     return layout.valid();
 }
 
-int TransformAudioProcessor::assignedSequencerBank(int targetChoice) const noexcept
+int DynamisAudioProcessor::assignedSequencerBank(int targetChoice) const noexcept
 {
-    if (!transform::sequencer::TargetLayout::validChoice(targetChoice)) return -1;
+    if (!templatefx::sequencer::TargetLayout::validChoice(targetChoice)) return -1;
     // Label colour follows ownership, not enabled state.
-    for (int bank = 0; bank < transform::sequencer::bankCount; ++bank)
+    for (int bank = 0; bank < templatefx::sequencer::bankCount; ++bank)
         for (auto* choice : bankPointers(bank).sequencerTargets)
             if (juce::roundToInt(load(choice)) == targetChoice) return bank;
     return -1;
 }
 
-dca::targetOwnership::DropPlan TransformAudioProcessor::planSequencerTargetDrop(int choice, int bank) const noexcept
+dca::targetOwnership::DropPlan DynamisAudioProcessor::planSequencerTargetDrop(int choice, int bank) const noexcept
 {
     return sequencerTargetLayout().plan(choice, bank);
 }
 
-void TransformAudioProcessor::setSequencerTargetValue(const juce::String& id, float value)
+void DynamisAudioProcessor::setSequencerTargetValue(const juce::String& id, float value)
 {
     if (auto* parameter = parameters.getParameter(id))
     {
@@ -1291,9 +1127,9 @@ void TransformAudioProcessor::setSequencerTargetValue(const juce::String& id, fl
     }
 }
 
-bool TransformAudioProcessor::commitSequencerTargetDrop(int choice, int bank, dca::targetOwnership::Location expectedOwner)
+bool DynamisAudioProcessor::commitSequencerTargetDrop(int choice, int bank, dca::targetOwnership::Location expectedOwner)
 {
-    using namespace transform::sequencer;
+    using namespace templatefx::sequencer;
     using dca::targetOwnership::DropKind;
     {
         const juce::ScopedLock lock(midiStateLock);
@@ -1327,9 +1163,9 @@ bool TransformAudioProcessor::commitSequencerTargetDrop(int choice, int bank, dc
     return true;
 }
 
-void TransformAudioProcessor::removeSequencerTarget(int bank, int slot)
+void DynamisAudioProcessor::removeSequencerTarget(int bank, int slot)
 {
-    using namespace transform::sequencer;
+    using namespace templatefx::sequencer;
     if (!juce::isPositiveAndBelow(bank, bankCount) || !juce::isPositiveAndBelow(slot, targetSlotCount)) return;
     {
         const juce::ScopedLock lock(midiStateLock);
@@ -1338,9 +1174,9 @@ void TransformAudioProcessor::removeSequencerTarget(int bank, int slot)
     updateHostDisplay(juce::AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
 }
 
-void TransformAudioProcessor::randomiseSequencerTargets(int bank)
+void DynamisAudioProcessor::randomiseSequencerTargets(int bank)
 {
-    using namespace transform::sequencer;
+    using namespace templatefx::sequencer;
     if (!juce::isPositiveAndBelow(bank, bankCount)) return;
     {
         const juce::ScopedLock lock(midiStateLock);
@@ -1361,10 +1197,10 @@ void TransformAudioProcessor::randomiseSequencerTargets(int bank)
     updateHostDisplay(juce::AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
 }
 
-bool TransformAudioProcessor::isSequencerTargetAssigned(int targetChoice) const noexcept
+bool DynamisAudioProcessor::isSequencerTargetAssigned(int targetChoice) const noexcept
 { return assignedSequencerBank(targetChoice) >= 0; }
-float TransformAudioProcessor::applySequencerFrames(int targetChoice, float baseValue,
-    const std::array<transform::sequencer::ModulationFrame, transform::sequencer::bankCount>& frames) const noexcept
+float DynamisAudioProcessor::applySequencerFrames(int targetChoice, float baseValue,
+    const std::array<templatefx::sequencer::ModulationFrame, templatefx::sequencer::bankCount>& frames) const noexcept
 {
     if (targetChoice <= 0 || targetChoice > static_cast<int>(sequencerTargetParameters.size())) return baseValue;
     auto* parameter = sequencerTargetParameters[static_cast<size_t>(targetChoice - 1)];
@@ -1374,13 +1210,13 @@ float TransformAudioProcessor::applySequencerFrames(int targetChoice, float base
     auto& animated = sequencerAnimatedNormalised[static_cast<size_t>(targetChoice - 1)];
     if (!assigned) { animated.store(-1.0f, std::memory_order_relaxed); return baseValue; }
     const float base = juce::jlimit(0.0f, 1.0f, parameter->convertTo0to1(baseValue));
-    const float value = transform::sequencer::combineModulation(base, frames, targetChoice);
+    const float value = templatefx::sequencer::combineModulation(base, frames, targetChoice);
     animated.store(value, std::memory_order_relaxed);
     return parameter->convertFrom0to1(value);
 }
-std::optional<float> TransformAudioProcessor::getSequencerAnimatedNormalised(const juce::String& parameterId) const noexcept
+std::optional<float> DynamisAudioProcessor::getSequencerAnimatedNormalised(const juce::String& parameterId) const noexcept
 {
-    const int choice = transform::sequencer::targetChoiceForParameter(parameterId);
+    const int choice = templatefx::sequencer::targetChoiceForParameter(parameterId);
     if (choice <= 0 || choice > static_cast<int>(sequencerAnimatedNormalised.size())
         || load(masterSequencerEnabled) < 0.5f || !isSequencerTargetAssigned(choice)) return std::nullopt;
     const float value = sequencerAnimatedNormalised[static_cast<size_t>(choice - 1)].load(std::memory_order_relaxed);
@@ -1388,12 +1224,13 @@ std::optional<float> TransformAudioProcessor::getSequencerAnimatedNormalised(con
     return juce::jlimit(0.0f, 1.0f, value);
 }
 
-bool TransformAudioProcessor::isBusesLayoutSupported(
+bool DynamisAudioProcessor::isBusesLayoutSupported(
     const BusesLayout& layouts) const
 {
     const auto input = layouts.getMainInputChannelSet();
     const auto output = layouts.getMainOutputChannelSet();
-    const auto sidechain = layouts.getChannelSet(true, 1);
+    const auto sidechain = layouts.inputBuses.size() > 1
+        ? layouts.getChannelSet(true, 1) : juce::AudioChannelSet::disabled();
     return input == output
         && (output == juce::AudioChannelSet::mono()
             || output == juce::AudioChannelSet::stereo())
@@ -1401,22 +1238,49 @@ bool TransformAudioProcessor::isBusesLayoutSupported(
             || sidechain == juce::AudioChannelSet::stereo());
 }
 
-void TransformAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
+void DynamisAudioProcessor::updateLimiterLatency()
+{
+    const int wanted = dynamis::lookaheadSamples(juce::roundToInt(load(raw.limLookahead)), currentSampleRate);
+    limiter.setQuality(wanted, juce::roundToInt(load(raw.limOversampling)), load(raw.limTruePeak) >= 0.5f);
+    const int latency = limiter.latency();
+    if (getLatencySamples() != latency)
+    {
+        setLatencySamples(latency);
+        waveformHistory.reset();
+    }
+}
+
+void DynamisAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     juce::ignoreUnused(samplesPerBlock);
     currentSampleRate = juce::jmax(1.0, sampleRate);
-    moduleChain.prepare(currentSampleRate, getTotalNumOutputChannels());
-    deEssReductionDb.store(0.0f, std::memory_order_relaxed);
-    channelReductionDb.store(0.0f, std::memory_order_relaxed);
-    setLatencySamples(moduleChain.latency());
-    freqTailSeconds.store(15.0f, std::memory_order_relaxed);
-    freezeStatus.store(transform::freeze::Status::bypassed, std::memory_order_relaxed);
-    tuneDetector.prepare(currentSampleRate);
-    tuneExpression.reset();
-    tuneHeldNotes.reset();
-    tuneTarget.store(-1, std::memory_order_relaxed);
-    tuneWasEnabled = false;
-    publishTuneFrequency(0.0f);
+    setSidechainAudition(dynamis::AuditionSource::off);
+    sidechainAudition.prepare(currentSampleRate);
+    deltaMonitor.prepare(currentSampleRate);
+    fxOrderTransition.prepare(currentSampleRate, juce::roundToInt(load(raw.fxOrder)));
+    sidechainMonitorTail = 0;
+    compAwake = expAwake = mbAwake = false;
+    resetMeterHolds();
+    compressorCharacter.prepare(currentSampleRate);
+    compressor.reset();
+    compressorCharacter.reset();
+    expander.reset();
+    limiter.reset();
+    multiband.reset();
+    for (auto& value : displayedBandAdjustment) value.store(0.0f, std::memory_order_relaxed);
+    waveformHistory.prepare(currentSampleRate);
+    limiter.prepare(currentSampleRate);
+    updateLimiterLatency();
+    waveformWasRequested = false;
+    displayedLimiterCeiling.store(dynamis::fromDb(load(raw.limCeiling)), std::memory_order_relaxed);
+    for (auto& reduction : displayedReduction) reduction.store(0.0f, std::memory_order_relaxed);
+    for (auto& value : displayedExpanderReduction) value.store(0.0f, std::memory_order_relaxed);
+    for (auto& reduction : displayedLimiterReduction) reduction.store(0.0f, std::memory_order_relaxed);
+    for (size_t ch = 0; ch < 2; ++ch)
+    {
+        displayedInputPeak[ch].store(0.0f, std::memory_order_relaxed);
+        displayedOutputPeak[ch].store(0.0f, std::memory_order_relaxed);
+    }
     const auto resetSmoother = [this](LinearSmoother& smoother, float value)
     {
         smoother.reset(currentSampleRate, smoothingSeconds);
@@ -1427,127 +1291,176 @@ void TransformAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlo
     resetSmoother(outputGainValue,
         juce::Decibels::decibelsToGain(load(raw.output)));
     resetSmoother(bypassValue, load(raw.bypass) >= 0.5f ? 1.0f : 0.0f);
+    const float automaticDb = load(raw.compAuto) >= 0.5f
+        ? dynamis::automaticMakeupDb(load(raw.threshold), load(raw.ratio), load(raw.knee)) : 0.0f;
+    resetSmoother(makeupGain, dynamis::fromDb(juce::jmin(24.0f, load(raw.makeup) + automaticDb)));
+    resetSmoother(sidechainBlend, load(raw.compExternal) >= 0.5f && externalSidechainAvailable() ? 1.0f : 0.0f);
+    resetSmoother(expSidechainBlend, load(raw.expExternal) >= 0.5f && externalSidechainAvailable() ? 1.0f : 0.0f);
+    resetSmoother(multibandBlend, load(raw.mbEnabled) >= 0.5f ? 1.0f : 0.0f);
+    resetSmoother(expanderBlend, load(raw.expEnabled) >= 0.5f ? 1.0f : 0.0f);
+    resetSmoother(compressorBlend, load(raw.compEnabled) >= 0.5f ? 1.0f : 0.0f);
+    resetSmoother(characterDrive, load(raw.compDrive));
+    resetSmoother(characterPunch, load(raw.compPunch) * 0.01f);
+    resetSmoother(localCompBlend, load(raw.compBlend) * 0.01f);
+    resetSmoother(limiterBlend, load(raw.limEnabled) >= 0.5f ? 1.0f : 0.0f);
+    resetSmoother(limiterLink, load(raw.limLink) * 0.01f);
+    resetSmoother(limiterAuto, load(raw.limAuto) >= 0.5f ? 1.0f : 0.0f);
+    resetSmoother(limiterDrive, dynamis::fromDb(load(raw.limCeiling) - load(raw.limThreshold)));
     bankClocks = {};
     previousFrames = {};
-    sequencerGateEnvelopes.reset();
     sequencerDisplaySteps.store(0, std::memory_order_relaxed);
+    sequencerGateEnvelopes.reset();
 }
 
-void TransformAudioProcessor::releaseResources()
+void DynamisAudioProcessor::releaseResources()
 {
-    moduleChain.reset();
-    deEssReductionDb.store(0.0f, std::memory_order_relaxed);
-    channelReductionDb.store(0.0f, std::memory_order_relaxed);
-    freqTailSeconds.store(15.0f, std::memory_order_relaxed);
-    freezeStatus.store(transform::freeze::Status::bypassed, std::memory_order_relaxed);
-    tuneDetector.reset();
-    tuneExpression.reset();
-    tuneHeldNotes.reset();
-    tuneTarget.store(-1, std::memory_order_relaxed);
-    tuneWasEnabled = false;
-    publishTuneFrequency(0.0f);
+    setSidechainAudition(dynamis::AuditionSource::off);
+    sidechainAudition.reset();
+    deltaMonitor.reset();
+    sidechainMonitorTail = 0;
+    compAwake = expAwake = mbAwake = false;
+    resetMeterHolds();
+    compressor.reset();
+    compressorCharacter.reset();
+    expander.reset();
+    limiter.reset();
+    multiband.reset();
+    for (auto& value : displayedBandAdjustment) value.store(0.0f, std::memory_order_relaxed);
+    waveformHistory.reset();
+    waveformWasRequested = false;
+    for (auto& reduction : displayedReduction) reduction.store(0.0f, std::memory_order_relaxed);
+    for (auto& value : displayedExpanderReduction) value.store(0.0f, std::memory_order_relaxed);
+    for (auto& reduction : displayedLimiterReduction) reduction.store(0.0f, std::memory_order_relaxed);
+    for (size_t ch = 0; ch < 2; ++ch)
+    {
+        displayedInputPeak[ch].store(0.0f, std::memory_order_relaxed);
+        displayedOutputPeak[ch].store(0.0f, std::memory_order_relaxed);
+    }
     sequencerDisplaySteps.store(0, std::memory_order_relaxed);
-    bankClocks = {};
-    previousFrames = {};
-    sequencerGateEnvelopes.reset();
 }
 
-float TransformAudioProcessor::sanitiseSample(float sample, float limit) noexcept
+float DynamisAudioProcessor::sanitiseSample(float sample, float limit) noexcept
 {
     if (! std::isfinite(sample))
         return 0.0f;
     return juce::jlimit(-limit, limit, sample);
 }
 
-// Hosts which invoke their own bypass callback still receive the same delay
-// advertised to the host. No FFT runs once the short disable fade is over.
-void TransformAudioProcessor::processBlockBypassed(
-    juce::AudioBuffer<float>& hostBuffer, juce::MidiBuffer& midi)
+DynamisAudioProcessor::StereoPeak DynamisAudioProcessor::bufferPeaks(const juce::AudioBuffer<float>& buffer) noexcept
 {
-    auto buffer = getBusBuffer(hostBuffer, false, 0);
-    captureMidiCC(midi);
-    juce::ScopedNoDenormals noDenormals;
-    sequencerDisplaySteps.store(0, std::memory_order_relaxed);
-    previousFrames = {};
-    for (auto& value : sequencerAnimatedNormalised) value.store(-1.0f, std::memory_order_relaxed);
-    moduleChain.setPitchControls(0.0f, 0.0f, 0.0f, false);
-    moduleChain.setTuneCorrection(0.0f, 0.0f);
-    tuneHeldNotes.reset();
-    tuneExpression.reset();
-    tuneTarget.store(-1, std::memory_order_relaxed);
-    moduleChain.disableHarmony();
-    moduleChain.disableFreq();
-    freqTailSeconds.store(15.0f, std::memory_order_relaxed);
-    moduleChain.disableFreeze();
-    moduleChain.disableGrain();
-    moduleChain.publishGrainActivity();
-    moduleChain.disableMorph();
-    moduleChain.disableVocoder();
-    moduleChain.disableDeEss();
-    deEssReductionDb.store(0.0f, std::memory_order_relaxed);
-    channelReductionDb.store(0.0f, std::memory_order_relaxed);
-    moduleChain.disableChannel();
-    freezeStatus.store(transform::freeze::Status::bypassed, std::memory_order_relaxed);
-    if (tuneWasEnabled)
-    {
-        tuneDetector.reset();
-        tuneWasEnabled = false;
-        publishTuneFrequency(0.0f);
-    }
-    if (buffer.getNumChannels() == 0) return;
-    auto* left = buffer.getWritePointer(0);
-    auto* right = buffer.getNumChannels() > 1 ? buffer.getWritePointer(1) : nullptr;
-    for (int i = 0; i < buffer.getNumSamples(); ++i)
-    {
-        float dryL = left[i], dryR = right != nullptr ? right[i] : dryL;
-        float wetL = dryL, wetR = dryR;
-        moduleChain.processFrame(wetL, wetR, dryL, dryR);
-        left[i] = sanitiseSample(dryL, 64.0f);
-        if (right != nullptr) right[i] = sanitiseSample(dryR, 64.0f);
-    }
-    for (int ch = channelCount; ch < buffer.getNumChannels(); ++ch)
-        buffer.clear(ch, 0, buffer.getNumSamples());
+    const int samples = buffer.getNumSamples();
+    if (samples <= 0 || buffer.getNumChannels() <= 0) return {};
+    const float left = buffer.getMagnitude(0, 0, samples);
+    return { left, buffer.getNumChannels() > 1 ? buffer.getMagnitude(1, 0, samples) : left };
 }
 
-void TransformAudioProcessor::processBlock(
-    juce::AudioBuffer<float>& hostBuffer, juce::MidiBuffer& midi)
+void DynamisAudioProcessor::resetReductionHolds() noexcept
 {
-    juce::ScopedNoDenormals noDenormals;
-    captureMidiCC(midi);
-    auto buffer = getBusBuffer(hostBuffer, false, 0);
-    const float* sideL = nullptr;
-    const float* sideR = nullptr;
-    if (getChannelCountOfBus(true, 1) > 0)
+    for (auto& marker : expanderHolds) marker.reset();
+    for (auto& marker : compressorHolds) marker.reset();
+    for (auto& marker : limiterHolds) marker.reset();
+    for (auto& marker : bandHolds) marker.reset();
+    for (auto& marker : bandBoostHolds) marker.reset();
+}
+
+void DynamisAudioProcessor::resetMeterHolds() noexcept
+{
+    resetReductionHolds();
+    for (auto& marker : inputHolds) marker.reset();
+    for (auto& marker : outputHolds) marker.reset();
+}
+
+void DynamisAudioProcessor::updatePeakMeters(StereoPeak inPeak, StereoPeak outPeak, int samples) noexcept
+{
+    const float decay = dynamis::peakMeterDecay(samples, currentSampleRate);
+    for (size_t ch = 0; ch < 2; ++ch)
     {
-        const auto side = getBusBuffer(hostBuffer, true, 1);
-        if (side.getNumChannels() > 0)
+        inputHolds[ch].advance(dynamis::signalMeterDb(inPeak[ch]), samples, currentSampleRate);
+        outputHolds[ch].advance(dynamis::signalMeterDb(outPeak[ch]), samples, currentSampleRate);
+        displayedInputPeak[ch].store(dynamis::peakMeterEnvelope(
+            displayedInputPeak[ch].load(std::memory_order_relaxed), inPeak[ch], decay), std::memory_order_relaxed);
+        displayedOutputPeak[ch].store(dynamis::peakMeterEnvelope(
+            displayedOutputPeak[ch].load(std::memory_order_relaxed), outPeak[ch], decay), std::memory_order_relaxed);
+    }
+}
+
+void DynamisAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    setSidechainAudition(dynamis::AuditionSource::off);
+    sidechainAudition.reset();
+    deltaMonitor.reset();
+    sidechainMonitorTail = 0;
+    fxOrderTransition.reset(juce::roundToInt(load(raw.fxOrder)));
+    resetReductionHolds();
+    captureMidiCC(midi);
+    if (compAwake) { compressor.reset(); compressorCharacter.reset(); compAwake = false; }
+    if (expAwake) { expander.reset(); expAwake = false; }
+    if (mbAwake) { multiband.reset(); mbAwake = false; }
+    for (auto& value : displayedBandAdjustment) value.store(0.0f, std::memory_order_relaxed);
+    for (auto& reduction : displayedReduction) reduction.store(0.0f, std::memory_order_relaxed);
+    for (auto& value : displayedExpanderReduction) value.store(0.0f, std::memory_order_relaxed);
+    for (auto& reduction : displayedLimiterReduction) reduction.store(0.0f, std::memory_order_relaxed);
+    auto main = getBusBuffer(buffer, false, 0);
+    const auto inPeak = bufferPeaks(main);
+    // Report and honour the same selected delay in host bypass.
+    // Do not touch the auxiliary key input bus.
+    updateLimiterLatency();
+    if (waveformWasRequested) waveformHistory.reset();
+    waveformWasRequested = false;
+    if (main.getNumChannels() > 0)
+    {
+        auto* l = main.getWritePointer(0);
+        auto* r = main.getNumChannels() > 1 ? main.getWritePointer(1) : nullptr;
+        for (int i = 0; i < main.getNumSamples(); ++i)
         {
-            sideL = side.getReadPointer(0);
-            sideR = side.getNumChannels() > 1 ? side.getReadPointer(1) : sideL;
+            const dynamis::LookaheadDelay::Stereo dry { l[i], r != nullptr ? r[i] : l[i] };
+            const dynamis::LookaheadDelay::Stereo driven { sanitiseSample(dry[0], 64.0f), sanitiseSample(dry[1], 64.0f) };
+            const auto delayed = limiter.process({ dry, driven, dry }, false, 1.0f, 0.0f).delayed.dry;
+            l[i] = delayed[0];
+            if (r != nullptr) r[i] = delayed[1];
         }
     }
-    const int sampleCount = buffer.getNumSamples();
-    const int hostChannels = buffer.getNumChannels();
-    const int activeChannels = juce::jmin(channelCount, hostChannels);
-    for (int channel = activeChannels; channel < hostChannels; ++channel)
-        buffer.clear(channel, 0, sampleCount);
+    updatePeakMeters(inPeak, bufferPeaks(main), main.getNumSamples());
+}
+
+void DynamisAudioProcessor::processBlock(
+    juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    captureMidiCC(midi);
+    juce::ScopedNoDenormals noDenormals;
+    auto main = getBusBuffer(buffer, false, 0);
+    const auto sidechain = externalSidechainAvailable()
+        ? getBusBuffer(buffer, true, 1) : juce::AudioBuffer<float>();
+    const int sampleCount = main.getNumSamples();
+    const int activeChannels = juce::jmin(channelCount, main.getNumChannels());
     if (sampleCount <= 0 || activeChannels <= 0)
         return;
-    juce::Optional<juce::AudioPlayHead::PositionInfo> effectHostPosition;
-    const bool freqNeedsTempo = load(raw.freqSync) >= 0.5f
-        && load(raw.moduleEnabled[transform::modules::index(transform::modules::Id::freq)]) >= 0.5f
-        && load(raw.bypass) < 0.5f;
-    const bool grainNeedsTempo = load(raw.moduleEnabled[transform::modules::index(transform::modules::Id::grain)]) >= 0.5f
-        && load(raw.bypass) < 0.5f;
-    if (freqNeedsTempo || grainNeedsTempo)
-        if (auto* playhead = getPlayHead())
-            effectHostPosition = playhead->getPosition();
-    double hostTempo = 120.0;
-    if (effectHostPosition.hasValue())
-        if (const auto hostBpm = effectHostPosition->getBpm())
-            if (std::isfinite(*hostBpm) && *hostBpm > 0.0)
-                hostTempo = juce::jlimit(10.0, 1000.0, *hostBpm);
-    using namespace transform::sequencer;
+    updateLimiterLatency();
+    const auto inPeak = bufferPeaks(main);
+    const auto* keyLeft = sidechain.getNumChannels() > 0 ? sidechain.getReadPointer(0) : nullptr;
+    const auto* keyRight = sidechain.getNumChannels() > 1 ? sidechain.getReadPointer(1) : keyLeft;
+    if (keyLeft == nullptr) sidechainBlend.setCurrentAndTargetValue(0.0f);
+    else sidechainBlend.setTargetValue(load(raw.compExternal) >= 0.5f ? 1.0f : 0.0f);
+    if (keyLeft == nullptr) expSidechainBlend.setCurrentAndTargetValue(0.0f);
+    else expSidechainBlend.setTargetValue(load(raw.expExternal) >= 0.5f ? 1.0f : 0.0f);
+    if (pendingProcessingReset.exchange(false, std::memory_order_acq_rel))
+    {
+        resetMeterHolds();
+        compressor.reset();
+        compressorCharacter.reset();
+        expander.reset();
+        limiter.resetGain();
+        multiband.reset();
+        waveformHistory.reset();
+        deltaMonitor.reset();
+        sidechainAudition.reset();
+        sidechainMonitorTail = 0;
+        compAwake = expAwake = mbAwake = false;
+        fxOrderTransition.reset(juce::roundToInt(load(raw.fxOrder)));
+    }
+    fxOrderTransition.request(juce::roundToInt(load(raw.fxOrder)));
+
+    using namespace templatefx::sequencer;
     const bool masterEnabled = load(masterSequencerEnabled) >= 0.5f;
     const int gateMode = juce::jlimit(
         0, 3, juce::roundToInt(load(raw.sequencerGateMode)));
@@ -1580,13 +1493,13 @@ void TransformAudioProcessor::processBlock(
             continue;
         }
         const bool hostSync = load(bankRaw.sequencerHostSync) >= 0.5f;
-        const auto direction = static_cast<transform::sequencer::Direction>(
+        const auto direction = static_cast<templatefx::sequencer::Direction>(
             juce::jlimit(0, 5, static_cast<int>(std::lround(
                 load(bankRaw.sequencerDirection)))));
 
         juce::Optional<juce::AudioPlayHead::PositionInfo> hostPosition;
         if (clockEnabled && hostSync
-            && direction != transform::sequencer::Direction::played)
+            && direction != templatefx::sequencer::Direction::played)
             if (auto* playhead = getPlayHead())
                 hostPosition = playhead->getPosition();
         double bpm = 120.0;
@@ -1595,7 +1508,7 @@ void TransformAudioProcessor::processBlock(
                 if (std::isfinite(*hostBpm) && *hostBpm > 0.0)
                     bpm = juce::jlimit(10.0, 1000.0, *hostBpm);
 
-        const bool onceMode = direction == transform::sequencer::Direction::once;
+        const bool onceMode = direction == templatefx::sequencer::Direction::once;
         int onceTriggerOffset = 0;
         bool phraseTriggered = false;
         if (! onceMode)
@@ -1613,7 +1526,7 @@ void TransformAudioProcessor::processBlock(
                 clock.onceRunning = true;
             }
         }
-        if (clockEnabled && direction == transform::sequencer::Direction::played)
+        if (clockEnabled && direction == templatefx::sequencer::Direction::played)
         {
             for (const auto metadata : midi)
             {
@@ -1633,7 +1546,7 @@ void TransformAudioProcessor::processBlock(
         else
             clock.heldNotes = 0;
 
-        std::array<float, transform::sequencer::stepCount> steps {};
+        std::array<float, templatefx::sequencer::stepCount> steps {};
         const bool bipolar = sequenceEnabled && load(bankRaw.sequencerBipolar) >= 0.5f;
         const bool unipolarNegative = sequenceEnabled && ! bipolar
             && load(bankRaw.sequencerUnipolarNegative) >= 0.5f;
@@ -1641,13 +1554,13 @@ void TransformAudioProcessor::processBlock(
         const auto modulatedPrevious = [this, bank, sequenceModulating, &priorFrames](int target, const std::atomic<float>* parameter)
         {
             const float base = load(parameter);
-            return sequenceModulating ? applySequencerFrames(transform::sequencer::bankControlChoice(target, bank), base, priorFrames) : base;
+            return sequenceModulating ? applySequencerFrames(templatefx::sequencer::bankControlChoice(target, bank), base, priorFrames) : base;
         };
         if (sequenceEnabled)
         {
             float sequenceMinimum = 1.0f;
             float sequenceMaximum = 0.0f;
-            for (int step = 0; step < transform::sequencer::stepCount; ++step)
+            for (int step = 0; step < templatefx::sequencer::stepCount; ++step)
             {
                 const auto index = static_cast<size_t>(step);
                 steps[index] = juce::jlimit(
@@ -1656,20 +1569,20 @@ void TransformAudioProcessor::processBlock(
                 sequenceMaximum = juce::jmax(sequenceMaximum, steps[index]);
             }
             const float peak = juce::jlimit(-1.0f, 1.0f, modulatedPrevious(
-                transform::sequencer::sequencerDepthTargetChoice, bankRaw.sequencerPeak));
+                templatefx::sequencer::sequencerDepthTargetChoice, bankRaw.sequencerPeak));
             const float move = juce::jlimit(-1.0f, 1.0f, modulatedPrevious(
-                transform::sequencer::sequencerOffsetTargetChoice, bankRaw.sequencerMove));
+                templatefx::sequencer::sequencerOffsetTargetChoice, bankRaw.sequencerMove));
             if (std::abs(peak) > 0.000001f || std::abs(move) > 0.000001f)
                 for (auto& value : steps)
-                    value = transform::sequencer::applyDepthOffset(
+                    value = templatefx::sequencer::applyDepthOffset(
                         value, sequenceMinimum, sequenceMaximum,
                         peak, move, bipolar);
         }
 
         const int rate = juce::jlimit(
-            0, transform::sequencer::rateChoiceCount - 1,
+            0, templatefx::sequencer::rateChoiceCount - 1,
             static_cast<int>(std::lround(load(bankRaw.sequencerRate))));
-        const double beatsPerStep = transform::sequencer::beatsForRate(rate);
+        const double beatsPerStep = templatefx::sequencer::beatsForRate(rate);
         const double phaseIncrement = bpm / (
             60.0 * beatsPerStep * currentSampleRate);
         if (phraseTriggered)
@@ -1678,7 +1591,7 @@ void TransformAudioProcessor::processBlock(
         double sequencePhase = clock.freePhase
             + 0.5 * static_cast<double>(sampleCount) * phaseIncrement;
         if (clockEnabled && hostSync
-            && direction != transform::sequencer::Direction::played && ! onceMode
+            && direction != templatefx::sequencer::Direction::played && ! onceMode
             && hostPosition.hasValue())
             if (const auto ppq = hostPosition->getPpqPosition())
                 if (std::isfinite(*ppq))
@@ -1691,32 +1604,32 @@ void TransformAudioProcessor::processBlock(
         if (! onceMode && clock.freePhase > 1048576.0)
             clock.freePhase = std::fmod(
                 clock.freePhase,
-                static_cast<double>(transform::sequencer::stepCount * 8));
+                static_cast<double>(templatefx::sequencer::stepCount * 8));
 
         const int firstStep = juce::jlimit(
-            1, transform::sequencer::stepCount - 1,
+            1, templatefx::sequencer::stepCount - 1,
             static_cast<int>(std::lround(modulatedPrevious(
-                transform::sequencer::sequencerStartTargetChoice,
+                templatefx::sequencer::sequencerStartTargetChoice,
                 bankRaw.sequencerStart)))) - 1;
         const int lastStep = juce::jlimit(
-            firstStep + 2, transform::sequencer::stepCount,
+            firstStep + 2, templatefx::sequencer::stepCount,
             static_cast<int>(std::lround(modulatedPrevious(
-                transform::sequencer::sequencerEndTargetChoice,
+                templatefx::sequencer::sequencerEndTargetChoice,
                 bankRaw.sequencerEnd)))) - 1;
         const float attack = juce::jlimit(0.0f, 1.0f, modulatedPrevious(
-            transform::sequencer::sequencerAttackTargetChoice, bankRaw.sequencerAttack));
+            templatefx::sequencer::sequencerAttackTargetChoice, bankRaw.sequencerAttack));
         const float release = juce::jlimit(0.0f, 1.0f, modulatedPrevious(
-            transform::sequencer::sequencerReleaseTargetChoice,
+            templatefx::sequencer::sequencerReleaseTargetChoice,
             bankRaw.sequencerRelease));
         const int onceLength = lastStep - firstStep + 1;
         const bool onceBlockRunning = onceMode && clock.onceRunning;
         const bool sequenceActive = sequenceEnabled && (! onceMode ||
-            (onceBlockRunning && transform::sequencer::oncePhaseActive(sequencePhase, onceLength)));
+            (onceBlockRunning && templatefx::sequencer::oncePhaseActive(sequencePhase, onceLength)));
         if (onceBlockRunning && clock.freePhase >= onceLength)
             clock.onceRunning = false;
         float canonical = onceMode ? 0.5f : 1.0f;
         if (sequenceActive)
-            canonical = transform::sequencer::evaluate(steps, sequencePhase, firstStep, lastStep, direction, attack, release);
+            canonical = templatefx::sequencer::evaluate(steps, sequencePhase, firstStep, lastStep, direction, attack, release);
         auto& frame = frames[static_cast<size_t>(bank)];
         if (sequenceActive)
             for (size_t slot = 0; slot < bankRaw.sequencerTargets.size(); ++slot)
@@ -1730,7 +1643,7 @@ void TransformAudioProcessor::processBlock(
                 float value = canonical;
                 const float phase = load(bankRaw.sequencerTargetPhase[slot]);
                 if (phase > 0.0f && phase < 1.0f)
-                    value = transform::sequencer::evaluate(steps, transform::sequencer::phaseWithTargetOffset(sequencePhase, onceLength, direction, phase), firstStep, lastStep, direction, attack, release);
+                    value = templatefx::sequencer::evaluate(steps, templatefx::sequencer::phaseWithTargetOffset(sequencePhase, onceLength, direction, phase), firstStep, lastStep, direction, attack, release);
                 destination = { value, load(bankRaw.sequencerTargetDepth[slot]), true, bipolar, unipolarNegative };
             }
         // Display every bank at the final sample, like Gate, independently of
@@ -1738,8 +1651,8 @@ void TransformAudioProcessor::processBlock(
         const double displayPhase = clockPhaseAtBlockStart
             + static_cast<double>(sampleCount - 1) * phaseIncrement;
         displaySteps[static_cast<size_t>(bank)] = sequenceEnabled && (! onceMode || (onceBlockRunning
-            && transform::sequencer::oncePhaseActive(displayPhase, onceLength)))
-            ? firstStep + transform::sequencer::positionForPhase(displayPhase, onceLength, direction).current
+            && templatefx::sequencer::oncePhaseActive(displayPhase, onceLength)))
+            ? firstStep + templatefx::sequencer::positionForPhase(displayPhase, onceLength, direction).current
             : -1;
         if (bank == 0)
             gateClock = { gateEnabled, onceMode, onceBlockRunning, clockPhaseAtBlockStart, phaseIncrement, onceLength, firstStep, lastStep, direction };
@@ -1753,249 +1666,157 @@ void TransformAudioProcessor::processBlock(
     }
     const auto sequenced = [this, &frames](int target, const std::atomic<float>* parameter)
     { return applySequencerFrames(target, load(parameter), frames); };
+    auto audition = getSidechainAudition();
+    if (isNonRealtime())
+    {
+        // Never leak an editor monitor into an offline export.
+        setSidechainAudition(dynamis::AuditionSource::off);
+        sidechainAudition.reset();
+        deltaMonitor.reset();
+        sidechainMonitorTail = 0;
+        audition = dynamis::AuditionSource::off;
+    }
+    else if (load(raw.bypass) >= 0.5f
+        || (audition == dynamis::AuditionSource::compressor && load(raw.compEnabled) < 0.5f)
+        || (audition == dynamis::AuditionSource::expander && load(raw.expEnabled) < 0.5f))
+    {
+        int expected = static_cast<int>(audition);
+        auditionRequested.compare_exchange_strong(expected, 0, std::memory_order_relaxed);
+        audition = dynamis::AuditionSource::off;
+    }
+    expanderBlend.setTargetValue(load(raw.expEnabled) >= 0.5f ? 1.0f : 0.0f);
+    if (expanderBlend.getCurrentValue() > 0.0f || expanderBlend.getTargetValue() > 0.0f)
+    {
+        expAwake = true;
+        std::array<float, 7> values {};
+        for (size_t i = 0; i < values.size(); ++i)
+            values[i] = sequenced(expanderFirstTargetChoice + static_cast<int>(i), raw.expParams[i]);
+        expander.configure(values[0], values[1], values[2], values[3], values[4], values[5], values[6],
+                           load(raw.expGate) >= 0.5f, currentSampleRate,
+                           sequenced(expScHPTargetChoice, raw.expScHP), sequenced(expScLPTargetChoice, raw.expScLP),
+                           load(raw.expRms) >= 0.5f, load(raw.expAutoRelease) >= 0.5f,
+                           sequenced(expLinkTargetChoice, raw.expLink),
+                           dynamis::expanderKneeWidth(juce::roundToInt(load(raw.expKnee))));
+    }
+    else if (expAwake) { expander.reset(); expAwake = false; }
+    compressorBlend.setTargetValue(load(raw.compEnabled) >= 0.5f ? 1.0f : 0.0f);
+    const float compThreshold = sequenced(thresholdTargetChoice, raw.threshold);
+    const float compRatio = sequenced(ratioTargetChoice, raw.ratio);
+    const float compKnee = sequenced(kneeTargetChoice, raw.knee);
+    if (compressorBlend.getCurrentValue() > 0.0f || compressorBlend.getTargetValue() > 0.0f)
+    {
+        compAwake = true;
+        compressor.configure(compThreshold, compRatio, compKnee,
+            sequenced(compAttackTargetChoice, raw.compAttack),
+            sequenced(compReleaseTargetChoice, raw.compRelease),
+            load(raw.compRms) >= 0.5f, sequenced(compLinkTargetChoice, raw.compLink),
+            sequenced(compScHPTargetChoice, raw.compScHP), sequenced(compScLPTargetChoice, raw.compScLP), currentSampleRate,
+            load(raw.compAutoRelease) >= 0.5f);
+    }
+    else if (compAwake)
+    {
+        compressor.reset();
+        compressorCharacter.reset();
+        compAwake = false;
+    }
+    const float automaticDb = load(raw.compAuto) >= 0.5f
+        ? dynamis::automaticMakeupDb(compThreshold, compRatio, compKnee) : 0.0f;
+    makeupGain.setTargetValue(dynamis::fromDb(juce::jmin(24.0f, sequenced(makeupTargetChoice, raw.makeup) + automaticDb)));
+    characterDrive.setTargetValue(sequenced(compDriveTargetChoice, raw.compDrive));
+    characterPunch.setTargetValue(sequenced(compPunchTargetChoice, raw.compPunch) * 0.01f);
+    localCompBlend.setTargetValue(sequenced(compBlendTargetChoice, raw.compBlend) * 0.01f);
+    multibandBlend.setTargetValue(load(raw.mbEnabled) >= 0.5f ? 1.0f : 0.0f);
+    if (multibandBlend.getCurrentValue() > 0.0f || multibandBlend.getTargetValue() > 0.0f)
+    {
+        mbAwake = true;
+        const int lowSlope = juce::jlimit(0, 2, juce::roundToInt(load(raw.mbSlope)));
+        const int upperChoice = juce::jlimit(0, 3, juce::roundToInt(load(raw.mbHighSlope)));
+        const int highSlope = upperChoice == 0 ? lowSlope : upperChoice - 1;
+        multiband.configureCrossovers(sequenced(multibandLowCrossTargetChoice, raw.mbLowCross),
+            sequenced(multibandHighCrossTargetChoice, raw.mbHighCross), currentSampleRate,
+            static_cast<dynamis::CrossoverSlope>(lowSlope), static_cast<dynamis::CrossoverSlope>(highSlope));
+        dynamis::Multiband::BandFlags bypassed {}, soloed {};
+        for (size_t band = 0; band < dynamis::bandCount; ++band)
+        {
+            bypassed[band] = load(raw.mbBypass[band]) >= 0.5f;
+            soloed[band] = load(raw.mbSolo[band]) >= 0.5f;
+            const int choice = multibandFirstBandTargetChoice + static_cast<int>(band * dynamis::bandControls);
+            const auto& p = raw.mbBands[band];
+            multiband.configureBand(band, sequenced(choice, p[0]), sequenced(choice + 1, p[1]),
+                sequenced(choice + 2, p[2]), sequenced(choice + 3, p[3]),
+                sequenced(choice + 4, p[4]), sequenced(choice + 5, p[5]), currentSampleRate,
+                static_cast<dynamis::BandMode>(juce::jlimit(0, 2, juce::roundToInt(load(raw.mbModes[band])))),
+                load(raw.mbRms[band]) >= 0.5f,
+                25.0f * static_cast<float>(juce::jlimit(0, 4, juce::roundToInt(load(raw.mbLink[band])))),
+                sequenced(multibandFirstMixTargetChoice + static_cast<int>(band), raw.mbMix[band]), load(raw.mbAutoRelease[band]) >= 0.5f);
+        }
+        multiband.configureRouting(bypassed, soloed);
+    }
+    else if (mbAwake) { multiband.reset(); mbAwake = false; }
+    limiterBlend.setTargetValue(load(raw.limEnabled) >= 0.5f ? 1.0f : 0.0f);
+    const float ceilingDb = sequenced(limiterCeilingTargetChoice, raw.limCeiling);
+    limiter.configure(ceilingDb, sequenced(limiterReleaseTargetChoice, raw.limRelease),
+        sequenced(limiterHoldTargetChoice, raw.limHold));
+    limiterLink.setTargetValue(sequenced(limiterLinkTargetChoice, raw.limLink) * 0.01f);
+    limiterAuto.setTargetValue(load(raw.limAuto) >= 0.5f ? 1.0f : 0.0f);
+    limiterDrive.setTargetValue(dynamis::fromDb(ceilingDb - sequenced(limiterThresholdTargetChoice, raw.limThreshold)));
+    displayedLimiterCeiling.store(dynamis::fromDb(ceilingDb), std::memory_order_relaxed);
+    const bool monitor = waveformRequested.load(std::memory_order_relaxed) && load(raw.limEnabled) >= 0.5f
+        && load(raw.bypass) < 0.5f;
+    if (monitor != waveformWasRequested) waveformHistory.reset();
+    waveformWasRequested = monitor;
     mixValue.setTargetValue(juce::jlimit(
-        0.0f, 1.0f, sequenced(transform::sequencer::mixTargetChoice,
+        0.0f, 1.0f, sequenced(templatefx::sequencer::mixTargetChoice,
             raw.mix) * 0.01f));
     outputGainValue.setTargetValue(juce::Decibels::decibelsToGain(
-        sequenced(transform::sequencer::outputTargetChoice, raw.output)));
+        sequenced(templatefx::sequencer::outputTargetChoice, raw.output)));
     bypassValue.setTargetValue(load(raw.bypass) >= 0.5f ? 1.0f : 0.0f);
 
-    transform::modules::Enabled moduleStates {};
-    for (size_t i = 0; i < moduleStates.size(); ++i)
-        moduleStates[i] = load(raw.moduleEnabled[i]) >= 0.5f;
-    moduleChain.setEnabled(moduleStates);
-    moduleChain.setPitchControls(
-        sequenced(transform::sequencer::pitchSemitonesTargetChoice, raw.pitchSemitones),
-        sequenced(transform::sequencer::pitchFineTargetChoice, raw.pitchFine),
-        sequenced(transform::sequencer::pitchFormantTargetChoice, raw.pitchFormant),
-        load(raw.bypass) < 0.5f,
-        { sequenced(transform::sequencer::pitchPreserveTargetChoice, raw.pitchExtra[0]),
-          sequenced(transform::sequencer::pitchGlideTargetChoice, raw.pitchExtra[1]),
-          sequenced(transform::sequencer::pitchDetuneTargetChoice, raw.pitchExtra[2]),
-          sequenced(transform::sequencer::pitchTransientTargetChoice, raw.pitchExtra[3]) },
-        sequenced(transform::sequencer::pitchBlendTargetChoice, raw.pitchExtra[4]),
-        sequenced(transform::sequencer::pitchFeedbackTargetChoice, raw.pitchExtra[5]),
-        static_cast<int>(load(raw.pitchAlgorithm)));
-    transform::harmony::VoiceControls harmonyValues {};
-    for (std::size_t i = 0; i < harmonyValues.size(); ++i)
-    {
-        const int first = transform::sequencer::harmonyFirstTargetChoice + static_cast<int>(i) * 3;
-        harmonyValues[i] = { sequenced(first, raw.harmony[i][0]),
-                             sequenced(first + 1, raw.harmony[i][1]),
-                             load(raw.harmonyPower[i]) >= 0.5f ? sequenced(first + 2, raw.harmony[i][2]) : 0.0f,
-                             sequenced(transform::sequencer::harmonyExtraFirstTargetChoice + static_cast<int>(i) * 3, raw.harmony[i][3]),
-                             sequenced(transform::sequencer::harmonyExtraFirstTargetChoice + static_cast<int>(i) * 3 + 1, raw.harmony[i][4]),
-                             sequenced(transform::sequencer::harmonyExtraFirstTargetChoice + static_cast<int>(i) * 3 + 2, raw.harmony[i][5]) };
-    }
-    const int harmonyMode = static_cast<int>(load(raw.harmonyMode));
-    const bool harmonyAudible = std::any_of(harmonyValues.begin(), harmonyValues.end(),
-        [](const auto& voice) { return voice.level > 0.0f; });
-    const bool harmonyTracks = harmonyMode != 0 && harmonyAudible && moduleStates[transform::modules::index(transform::modules::Id::harmony)]
-        && load(raw.bypass) < 0.5f;
-    if (!harmonyTracks) moduleChain.setHarmonyControls(harmonyValues, load(raw.bypass) < 0.5f);
-    const int freqFirst = transform::sequencer::freqFirstTargetChoice;
-    const int freqExtraFirst = transform::sequencer::freqExtraFirstTargetChoice;
-    const transform::freq::Controls freqValues { sequenced(freqFirst, raw.freq[0]),
-        sequenced(freqFirst + 1, raw.freq[1]), sequenced(freqFirst + 2, raw.freq[2]),
-        sequenced(freqFirst + 3, raw.freq[3]), sequenced(freqFirst + 4, raw.freq[4]),
-        static_cast<int>(load(raw.freqMode)), sequenced(freqExtraFirst, raw.freqExtra[0]),
-        sequenced(freqExtraFirst + 1, raw.freqExtra[1]), sequenced(freqExtraFirst + 2, raw.freqExtra[2]),
-        sequenced(freqExtraFirst + 3, raw.freqExtra[3]), load(raw.freqSync) >= 0.5f ? juce::roundToInt(sequenced(transform::sequencer::freqDivisionTargetChoice, raw.freqDivision)) : 0, hostTempo, load(raw.freqRelative) >= 0.5f,
-        sequenced(transform::sequencer::freqRelativeTargetChoice, raw.freqRelativeShift) };
-    moduleChain.setFreqControls(freqValues, load(raw.bypass) < 0.5f);
-    // Approximate the feedback decay to -60 dB; other effects retain the 15 s estimate.
-    const double fb = std::clamp(static_cast<double>(freqValues.feedback) * 0.01, 0.0, 0.95);
-    const bool freqActive = moduleStates[transform::modules::index(transform::modules::Id::freq)]
-        && load(raw.bypass) < 0.5f && freqValues.blend > 0.0f;
-    const double tail = freqActive && fb > 0.0 ? -6.907755278982137 / std::log(fb)
-        * transform::freq::delayMs(freqValues.delay, freqValues.sync, hostTempo) * 0.001 : 0.0;
-    freqTailSeconds.store(static_cast<float>(tail + 0.1), std::memory_order_relaxed);
-
-    transform::grain::Controls grainControls {};
-    if (moduleStates[transform::modules::index(transform::modules::Id::grain)] && load(raw.bypass) < 0.5f)
-        for (std::size_t i = 0; i < grainControls.size(); ++i)
-            grainControls[i] = sequenced(transform::sequencer::grainFirstTargetChoice + static_cast<int>(i), raw.grain[i]);
-    moduleChain.setGrainControls(grainControls, load(raw.bypass) < 0.5f, hostTempo);
-    const int freezeFirst = transform::sequencer::freezeFirstTargetChoice;
-    const int freezeExtra = transform::sequencer::freezeExtraFirstTargetChoice;
-    moduleChain.setFreezeControls({ sequenced(freezeFirst, raw.freeze[0]),
-        sequenced(freezeFirst + 1, raw.freeze[1]), sequenced(freezeFirst + 2, raw.freeze[2]),
-        sequenced(freezeFirst + 3, raw.freeze[3]), static_cast<int>(load(raw.freezeMode)),
-        static_cast<int>(load(raw.freezeDirection)), sequenced(freezeExtra, raw.freezeExtra[0]),
-        sequenced(freezeExtra + 1, raw.freezeExtra[1]), sequenced(freezeExtra + 2, raw.freezeExtra[2]),
-        sequenced(freezeExtra + 3, raw.freezeExtra[3]), static_cast<int>(load(raw.freezeAlgorithm)),
-        sequenced(transform::sequencer::freezeCreativeFirstTargetChoice, raw.freezeCreative[0]),
-        sequenced(transform::sequencer::freezeCreativeFirstTargetChoice + 1, raw.freezeCreative[1]),
-        sequenced(transform::sequencer::freezeCreativeFirstTargetChoice + 2, raw.freezeCreative[2]),
-        static_cast<int>(load(raw.freezeVoiceMode)), sequenced(transform::sequencer::freezeGlideTargetChoice, raw.freezeGlide) }, load(raw.bypass) < 0.5f);
-    const int morphFirst = transform::sequencer::morphFirstTargetChoice;
-    const int morphExtra = transform::sequencer::morphExtraFirstTargetChoice;
-    moduleChain.setMorphControls({ sequenced(morphFirst, raw.morph[0]),
-        sequenced(morphFirst + 1, raw.morph[1]), sequenced(morphFirst + 2, raw.morph[2]),
-        sequenced(morphFirst + 3, raw.morph[3]), sequenced(morphFirst + 4, raw.morph[4]),
-        sequenced(morphExtra, raw.morphExtra[0]), sequenced(morphExtra + 1, raw.morphExtra[1]),
-        sequenced(morphExtra + 2, raw.morphExtra[2]), sequenced(morphExtra + 3, raw.morphExtra[3]),
-        static_cast<int>(load(raw.morphMode)) }, load(raw.bypass) < 0.5f);
-    const int vocoderFirst = transform::sequencer::vocoderFirstTargetChoice;
-    moduleChain.setVocoderControls({ sequenced(vocoderFirst, raw.vocoder[0]),
-        sequenced(vocoderFirst + 1, raw.vocoder[1]), sequenced(vocoderFirst + 2, raw.vocoder[2]),
-        sequenced(vocoderFirst + 3, raw.vocoder[3]), sequenced(vocoderFirst + 4, raw.vocoder[4]),
-        sequenced(vocoderFirst + 5, raw.vocoder[5]), static_cast<int>(load(raw.vocoderCarrier)),
-        juce::roundToInt(sequenced(transform::sequencer::vocoderBandsTargetChoice, raw.vocoderBands)),
-        sequenced(transform::sequencer::vocoderExtraFirstTargetChoice, raw.vocoderExtra[0]),
-        sequenced(transform::sequencer::vocoderExtraFirstTargetChoice + 1, raw.vocoderExtra[1]),
-        sequenced(transform::sequencer::vocoderExtraFirstTargetChoice + 2, raw.vocoderExtra[2]),
-        sequenced(transform::sequencer::vocoderToneFirstTargetChoice + 0, raw.vocoderTone[0]),
-        sequenced(transform::sequencer::vocoderToneFirstTargetChoice + 1, raw.vocoderTone[1]),
-        sequenced(transform::sequencer::vocoderToneFirstTargetChoice + 2, raw.vocoderTone[2]),
-        sequenced(transform::sequencer::vocoderToneFirstTargetChoice + 3, raw.vocoderTone[3]),
-        sequenced(transform::sequencer::vocoderToneFirstTargetChoice + 4, raw.vocoderTone[4]),
-        sequenced(transform::sequencer::vocoderToneFirstTargetChoice + 5, raw.vocoderTone[5]),
-        sequenced(transform::sequencer::vocoderToneFirstTargetChoice + 6, raw.vocoderTone[6]) }, load(raw.bypass) < 0.5f);
-    const int deEssFirst = transform::sequencer::deEssFirstTargetChoice;
-    moduleChain.setDeEssControls({ sequenced(deEssFirst, raw.deEss[0]),
-        sequenced(deEssFirst + 1, raw.deEss[1]), sequenced(deEssFirst + 2, raw.deEss[2]),
-        sequenced(deEssFirst + 3, raw.deEss[3]), sequenced(deEssFirst + 4, raw.deEss[4]),
-        static_cast<int>(load(raw.deEssMode)), static_cast<int>(load(raw.deEssMonitor)),
-        sequenced(transform::sequencer::deEssExtraFirstTargetChoice, raw.deEss[5]),
-        sequenced(transform::sequencer::deEssExtraFirstTargetChoice + 1, raw.deEss[6]) }, load(raw.bypass) < 0.5f);
-    const int channelFirst = transform::sequencer::channelFirstTargetChoice;
-    moduleChain.setChannelControls({ sequenced(channelFirst, raw.channel[0]),
-        sequenced(channelFirst + 1, raw.channel[1]),
-        sequenced(channelFirst + 2, raw.channel[2]),
-        sequenced(channelFirst + 3, raw.channel[3]),
-        sequenced(channelFirst + 4, raw.channel[4]),
-        sequenced(channelFirst + 5, raw.channel[5]),
-        sequenced(channelFirst + 6, raw.channel[6]),
-        sequenced(transform::sequencer::channelExtraFirstTargetChoice + 0, raw.channel[7]),
-        sequenced(transform::sequencer::channelExtraFirstTargetChoice + 1, raw.channel[8]),
-        sequenced(transform::sequencer::channelExtraFirstTargetChoice + 2, raw.channel[9]),
-        sequenced(transform::sequencer::channelExtraFirstTargetChoice + 3, raw.channel[10]),
-        sequenced(transform::sequencer::channelExtraFirstTargetChoice + 4, raw.channel[11]) }, load(raw.bypass) < 0.5f);
-    const bool vocoderMidiActive = moduleChain.vocoderAcceptsMidi();
-    const bool freezeMidiActive = moduleChain.freezeAcceptsMidi();
-    auto freezeMidi = midi.begin();
-    const auto freezeMidiEnd = midi.end();
-
-    // The tuner analyses the original input before gate, mix or output gain.
-    // It does not write to the buffer and adds no audio-path latency.
-    const bool tuneEnabled = moduleStates[transform::modules::index(transform::modules::Id::tune)]
-                             && load(raw.bypass) < 0.5f;
-    const bool analyseTune = tuneEnabled || harmonyTracks;
-    if (analyseTune)
-    {
-        if (!tuneWasEnabled)
-        {
-            tuneDetector.reset();
-            publishTuneFrequency(0.0f);
-        }
-    }
-    else if (tuneWasEnabled)
-    {
-        tuneDetector.reset();
-        publishTuneFrequency(0.0f);
-    }
-    tuneWasEnabled = analyseTune;
-    const int tuneKey = juce::roundToInt(load(raw.tuneKey));
-    const int tuneScale = juce::roundToInt(load(raw.tuneScale));
-    const float tuneAmount = tuneEnabled ? sequenced(transform::sequencer::tuneAmountTargetChoice, raw.tuneAmount) : 0.0f;
-    const float tuneSpeed = sequenced(transform::sequencer::tuneSpeedTargetChoice, raw.tuneSpeed);
-    const float tolerance = sequenced(transform::sequencer::tuneToleranceTargetChoice, raw.tuneTolerance);
-    const float vibrato = sequenced(transform::sequencer::tuneVibratoTargetChoice, raw.tuneVibrato);
-    const float reference = sequenced(transform::sequencer::tuneReferenceTargetChoice, raw.tuneReference);
-    tuneReference.store(reference, std::memory_order_relaxed);
-    unsigned customMask = 0;
-    if (tuneScale == transform::tune::customScale)
-        for (std::size_t i = 0; i < raw.tuneCustom.size(); ++i)
-            if (load(raw.tuneCustom[i]) >= 0.5f) customMask |= 1u << i;
-    const bool midiTune = tuneScale == transform::tune::midiScale;
-    if (!analyseTune) tuneExpression.reset();
-    const auto refreshCorrection = [&](bool fresh = false) noexcept
-    {
-        const auto full = tuneEnabled ? transform::tune::correctionForFrequency(tuneDetector.getFrequency(),
-            tuneKey, tuneScale, 100.0f, reference, customMask, &tuneHeldNotes) : transform::tune::Correction {};
-        tuneTarget.store(full.targetMidi, std::memory_order_relaxed);
-        const float shift = tuneExpression.apply(full, tuneAmount, tolerance, vibrato, fresh);
-        moduleChain.setTuneCorrection(shift, tuneSpeed);
-        if (harmonyTracks)
-        {
-            auto resolved = harmonyValues;
-            for (std::size_t i = 0; i < resolved.size(); ++i)
-                if (!transform::harmony::resolveInterval(harmonyMode, i, tuneDetector.getFrequency(), reference,
-                        tuneKey, tuneScale, customMask, tuneHeldNotes, moduleChain.harmonyLeadShift(), shift, resolved[i].interval))
-                    resolved[i].level = 0.0f;
-            moduleChain.setHarmonyControls(resolved, true);
-        }
-    };
-    refreshCorrection();
-    // Analyse whole blocks when correction is not required, preserving the
-    // efficient tuner-only path. With correction active, consume each input
-    // sample before it is overwritten; apply new estimates causally.
-    const bool correctTune = analyseTune && tuneAmount > 0.0f;
-    if (analyseTune && !correctTune && !midiTune && !harmonyTracks
-        && tuneDetector.process(buffer.getReadPointer(0),
-            activeChannels > 1 ? buffer.getReadPointer(1) : nullptr, sampleCount))
-    {
-        publishTuneFrequency(tuneDetector.getFrequency());
-        refreshCorrection(true);
-    }
-
-    std::array<transform::sequencer::GateStepMode,
-               transform::sequencer::stepCount> gateSteps {};
+    std::array<templatefx::sequencer::GateStepMode,
+               templatefx::sequencer::stepCount> gateSteps {};
     if (gateEnabled)
-        for (int step = 0; step < transform::sequencer::stepCount; ++step)
+        for (int step = 0; step < templatefx::sequencer::stepCount; ++step)
             gateSteps[static_cast<size_t>(step)] =
-                transform::sequencer::gateStepModeFromChoice(
+                templatefx::sequencer::gateStepModeFromChoice(
                     load(raw.sequencerGateSteps[static_cast<size_t>(step)]));
     const float shortLength = juce::jlimit(0.10f, 0.60f, sequenced(
-        transform::sequencer::sequencerGateShortTargetChoice,
+        templatefx::sequencer::sequencerGateShortTargetChoice,
         raw.sequencerGateShortLength));
     const float longLength = juce::jlimit(0.65f, 0.95f, sequenced(
-        transform::sequencer::sequencerGateLongTargetChoice,
+        templatefx::sequencer::sequencerGateLongTargetChoice,
         raw.sequencerGateLongLength));
     const bool gateProcessing = gateEnabled || !sequencerGateEnvelopes.open();
-    const double gateAttack = gateProcessing ? transform::sequencer::gateSmoothingCoefficient(
-        juce::jlimit(1.0f, 100.0f, sequenced(transform::sequencer::sequencerGateAttackTargetChoice,
+    const double gateAttack = gateProcessing ? templatefx::sequencer::gateSmoothingCoefficient(
+        juce::jlimit(1.0f, 100.0f, sequenced(templatefx::sequencer::sequencerGateAttackTargetChoice,
             raw.sequencerGateAttack)), currentSampleRate) : 0.0f;
-    const double gateRelease = gateProcessing ? transform::sequencer::gateSmoothingCoefficient(
-        juce::jlimit(1.0f, 100.0f, sequenced(transform::sequencer::sequencerGateReleaseTargetChoice,
+    const double gateRelease = gateProcessing ? templatefx::sequencer::gateSmoothingCoefficient(
+        juce::jlimit(1.0f, 100.0f, sequenced(templatefx::sequencer::sequencerGateReleaseTargetChoice,
             raw.sequencerGateRelease)), currentSampleRate) : 0.0f;
     int gateActiveStep = -1;
+    StereoPeak peakExpReduction {};
+    StereoPeak peakCompReduction {}, minimumLimiterGain { 1.0f, 1.0f };
+    std::array<float, dynamis::bandCount> peakBandReduction {}, peakBandBoost {};
 
-    auto* left = buffer.getWritePointer(0);
-    auto* right = activeChannels > 1 ? buffer.getWritePointer(1) : nullptr;
+    auto* left = main.getWritePointer(0);
+    auto* right = activeChannels > 1 ? main.getWritePointer(1) : nullptr;
     for (int sample = 0; sample < sampleCount; ++sample)
     {
-        if (freezeMidi != freezeMidiEnd)
-            while (freezeMidi != freezeMidiEnd && (*freezeMidi).samplePosition <= sample)
-            {
-                const auto event = *freezeMidi;
-                if (freezeMidiActive) moduleChain.freezeMidiEvent(event.data, event.numBytes);
-                if (vocoderMidiActive) moduleChain.vocoderMidiEvent(event.data, event.numBytes);
-                if (tuneHeldNotes.event(event.data, event.numBytes) && analyseTune && (midiTune || harmonyMode == 2)) refreshCorrection();
-                ++freezeMidi;
-            }
-        float dryL = left[sample];
-        float dryR = right != nullptr ? right[sample] : dryL;
-        if ((correctTune || harmonyTracks || (analyseTune && midiTune)) && tuneDetector.process(&dryL, right != nullptr ? &dryR : nullptr, 1))
-        {
-            publishTuneFrequency(tuneDetector.getFrequency());
-            refreshCorrection(true);
-        }
+        const float dryL = left[sample];
+        const float dryR = right != nullptr ? right[sample] : dryL;
         float gateTarget = 1.0f;
         if (gateEnabled)
         {
             gateActiveStep = -1;
             if (gateClock.enabled && (! gateClock.once || (gateClock.running
-                && transform::sequencer::oncePhaseActive(gateClock.phase
+                && templatefx::sequencer::oncePhaseActive(gateClock.phase
                     + static_cast<double>(sample) * gateClock.increment, gateClock.length))))
             {
-                const auto position = transform::sequencer::positionForPhase(
+                const auto position = templatefx::sequencer::positionForPhase(
                     gateClock.phase
                         + static_cast<double>(sample) * gateClock.increment,
                     gateClock.last - gateClock.first + 1, gateClock.direction);
                 gateActiveStep = gateClock.first + position.current;
-                gateTarget = transform::sequencer::gateStepTarget(
+                gateTarget = templatefx::sequencer::gateStepTarget(
                     gateSteps[static_cast<size_t>(gateActiveStep)],
                     position.fraction, shortLength, longLength);
             }
@@ -2004,79 +1825,257 @@ void TransformAudioProcessor::processBlock(
             ? sequencerGateEnvelopes.advance(gateMode, gateTarget, gateAttack, gateRelease)
             : std::array<float, 3> { 1.0f, 1.0f, 1.0f };
 
-        float effectInputL = dryL * gateGains[0];
-        float effectInputR = dryR * gateGains[0];
-        float wetL = effectInputL;
-        float wetR = effectInputR;
-        moduleChain.processFrame(wetL, wetR, dryL, dryR,
-            sideL != nullptr ? sideL[sample] : 0.0f, sideR != nullptr ? sideR[sample] : 0.0f, sideL != nullptr);
+        const float chainInputL = sanitiseSample(dryL * gateGains[0], 64.0f);
+        const float chainInputR = sanitiseSample(dryR * gateGains[0], 64.0f);
+        float wetL = chainInputL, wetR = chainInputR;
+        const float expMix = expanderBlend.getNextValue();
+        const float expKeyMix = expSidechainBlend.getNextValue();
+        const float compMix = compressorBlend.getNextValue();
+        const float makeup = makeupGain.getNextValue();
+        const float keyMix = sidechainBlend.getNextValue();
+        const float driveDb = characterDrive.getNextValue();
+        const float punch = characterPunch.getNextValue();
+        const float localBlend = localCompBlend.getNextValue();
+        const float mbMix = multibandBlend.getNextValue();
+        fxOrderTransition.advance();
+        for (const auto stage : fxOrderTransition.order())
+        {
+            switch (stage)
+            {
+                case dynamis::FxStage::expander:
+                    if (expMix > 0.0f)
+                    {
+                        const bool externalKey = keyLeft != nullptr && expKeyMix > 0.0f;
+                        const auto detectorGain = externalKey
+                            ? expander.stereoGain(wetL, wetR, sanitiseSample(keyLeft[sample], 64.0f),
+                                sanitiseSample(keyRight[sample], 64.0f), expKeyMix, activeChannels == 1)
+                            : expander.stereoGain(wetL, wetR, 0.0f, 0.0f, 0.0f, activeChannels == 1);
+                        wetL *= 1.0f + expMix * (detectorGain[0] - 1.0f);
+                        wetR *= 1.0f + expMix * (detectorGain[1] - 1.0f);
+                    }
+                    break;
+                case dynamis::FxStage::compressor:
+                    if (compMix > 0.0f)
+                    {
+                        const float effectInputL = wetL, effectInputR = wetR;
+                        float detectorL = effectInputL, detectorR = effectInputR;
+                        if (keyLeft != nullptr && keyMix > 0.0f)
+                        {
+                            detectorL += keyMix * (sanitiseSample(keyLeft[sample], 64.0f) - detectorL);
+                            detectorR += keyMix * (sanitiseSample(keyRight[sample], 64.0f) - detectorR);
+                        }
+                        const auto gains = compressor.gain(detectorL, detectorR, activeChannels == 1);
+                        const float relief = compressorCharacter.transientRelief(effectInputL, effectInputR, punch);
+                        const float compressedL = dynamis::CompressorCharacter::reliefGain(gains[0], relief) * makeup;
+                        const float compressedR = dynamis::CompressorCharacter::reliefGain(gains[1], relief) * makeup;
+                        const float amount = compMix * localBlend;
+                        if (driveDb <= 0.0f)
+                        {
+                            wetL *= dynamis::CompressorCharacter::blend(1.0f, compressedL, amount);
+                            wetR *= dynamis::CompressorCharacter::blend(1.0f, compressedR, amount);
+                        }
+                        else if (amount > 0.0f)
+                        {
+                            wetL = dynamis::CompressorCharacter::blend(effectInputL,
+                                dynamis::CompressorCharacter::saturate(effectInputL * compressedL, driveDb), amount);
+                            wetR = dynamis::CompressorCharacter::blend(effectInputR,
+                                dynamis::CompressorCharacter::saturate(effectInputR * compressedR, driveDb), amount);
+                        }
+                    }
+                    else if (compAwake)
+                    {
+                        compressor.reset();
+                        compressorCharacter.reset();
+                        compAwake = false;
+                    }
+                    break;
+                case dynamis::FxStage::multiband:
+                    if (mbMix > 0.0f)
+                    {
+                        const auto bands = multiband.process(sanitiseSample(wetL, 64.0f), sanitiseSample(wetR, 64.0f));
+                        wetL = mbMix >= 1.0f ? bands[0] : wetL + mbMix * (bands[0] - wetL);
+                        wetR = mbMix >= 1.0f ? bands[1] : wetR + mbMix * (bands[1] - wetR);
+                    }
+                    break;
+            }
+        }
+        const float orderWet = fxOrderTransition.wet();
+        if (orderWet < 1.0f)
+        {
+            wetL = orderWet == 0.0f ? chainInputL : chainInputL + orderWet * (wetL - chainInputL);
+            wetR = orderWet == 0.0f ? chainInputR : chainInputR + orderWet * (wetR - chainInputR);
+        }
         wetL *= gateGains[1];
         wetR *= gateGains[1];
         const float mix = mixValue.getNextValue();
         const float gain = outputGainValue.getNextValue();
-        float processedL = gain * (dryL + (wetL - dryL) * mix);
-        float processedR = gain * (dryR + (wetR - dryR) * mix);
+        float processedL = gain * (dryL * (1.0f - mix) + wetL * mix);
+        float processedR = gain * (dryR * (1.0f - mix) + wetR * mix);
         processedL *= gateGains[2];
         processedR *= gateGains[2];
+        // Audition the exact selected, filtered detector key (pre-envelope),
+        // independent of MIX and the output Gate but controlled by OUT.
+        // The normal DSP remains running and final limiting still applies.
+        // Mutually exclusive monitors: fade Delta out before engaging LISTEN.
+        sidechainAudition.setTarget(audition == dynamis::AuditionSource::delta || deltaMonitor.active()
+            ? dynamis::AuditionSource::off : audition);
+        const bool keyWasMonitored = sidechainAudition.active();
+        const auto monitored = sidechainAudition.process({ processedL, processedR },
+            compressor.filteredKey(), expander.filteredKey(), gain, activeChannels == 1);
+        processedL = monitored[0]; processedR = monitored[1];
+        // Wait for the previous key audition to leave the quality delay
+        // before subtracting the dry and normal processed signals.
+        if (keyWasMonitored || sidechainAudition.active())
+            sidechainMonitorTail = limiter.latency() + static_cast<int>(currentSampleRate * 0.02);
+        else if (sidechainMonitorTail > 0) --sidechainMonitorTail;
+        // Final wet-path protection: OUT, MIX and the output Gate are upstream.
+        const float limMix = limiterBlend.getNextValue();
+        const float drive = limiterDrive.getNextValue();
+        const float stereoLink = limiterLink.getNextValue();
+        const float adaptiveRelease = limiterAuto.getNextValue();
+        float waveInL = sanitiseSample(processedL, 64.0f), waveInR = sanitiseSample(processedR, 64.0f);
+        const dynamis::LookaheadDelay::Stereo driven { waveInL * drive, waveInR * drive };
+        const auto quality = limiter.process({ { processedL, processedR }, driven, { dryL, dryR } },
+            limMix > 0.0f, stereoLink, adaptiveRelease);
+        const auto& delayed = quality.delayed;
+        const auto& limited = quality.limited;
+        processedL = delayed.raw[0]; processedR = delayed.raw[1];
+        waveInL = limMix > 0.0f ? delayed.driven[0] : sanitiseSample(processedL, 64.0f);
+        waveInR = limMix > 0.0f ? delayed.driven[1] : sanitiseSample(processedR, 64.0f);
+        if (limMix > 0.0f)
+        {
+            processedL = limMix >= 1.0f ? limited[0] : processedL + limMix * (limited[0] - processedL);
+            processedR = limMix >= 1.0f ? limited[1] : processedR + limMix * (limited[1] - processedR);
+        }
         const float bypass = bypassValue.getNextValue();
+        // Capture intra-block maxima, not merely the last sample.
+        // Track limiter gain in the linear domain and convert once per block.
+        if (bypass < 0.999f)
+        {
+            for (size_t ch = 0; ch < 2; ++ch)
+            {
+                const size_t detectorChannel = activeChannels == 1 ? 0 : ch;
+                if (expMix > 0.0f) peakExpReduction[ch] = juce::jmax(peakExpReduction[ch], expander.reductionDb(detectorChannel));
+                if (compMix > 0.0f) peakCompReduction[ch] = juce::jmax(peakCompReduction[ch], compressor.reductionDb(detectorChannel));
+                if (limMix > 0.0f) minimumLimiterGain[ch] = juce::jmin(minimumLimiterGain[ch], limiter.meterGain(detectorChannel));
+            }
+            if (mbMix > 0.0f)
+                for (size_t band = 0; band < dynamis::bandCount; ++band)
+                {
+                    for (size_t ch = 0; ch < 2; ++ch)
+                    {
+                        const float adjustment = multiband.gainAdjustmentDb(band, ch);
+                        peakBandReduction[band] = juce::jmax(peakBandReduction[band], -adjustment);
+                        peakBandBoost[band] = juce::jmax(peakBandBoost[band], adjustment);
+                    }
+                }
+        }
+        if (monitor)
+            waveformHistory.push(bypass >= 0.999f ? sanitiseSample(delayed.dry[0], 64.0f) : waveInL,
+                bypass >= 0.999f ? sanitiseSample(delayed.dry[1], 64.0f) : waveInR,
+                bypass >= 0.999f ? sanitiseSample(delayed.dry[0], 64.0f) : sanitiseSample(processedL, 64.0f),
+                bypass >= 0.999f ? sanitiseSample(delayed.dry[1], 64.0f) : sanitiseSample(processedR, 64.0f));
+        if (audition == dynamis::AuditionSource::delta || deltaMonitor.active())
+        {
+            const auto output = deltaMonitor.process({ processedL, processedR }, delayed.dry,
+                audition == dynamis::AuditionSource::delta && !sidechainAudition.active() && sidechainMonitorTail == 0);
+            processedL = output[0]; processedR = output[1];
+        }
         left[sample] = sanitiseSample(
-            processedL + (dryL - processedL) * bypass, 64.0f);
+            processedL + (delayed.dry[0] - processedL) * bypass, 64.0f);
         if (right != nullptr)
             right[sample] = sanitiseSample(
-                processedR + (dryR - processedR) * bypass, 64.0f);
+                processedR + (delayed.dry[1] - processedR) * bypass, 64.0f);
     }
     // Publish one coherent display snapshot after the final audio sample.
     std::uint32_t displaySnapshot = static_cast<std::uint32_t>(gateActiveStep + 1) << 18;
     for (int bank = 0; bank < bankCount; ++bank)
         displaySnapshot |= static_cast<std::uint32_t>(displaySteps[static_cast<size_t>(bank)] + 1) << (6 * bank);
     sequencerDisplaySteps.store(displaySnapshot, std::memory_order_relaxed);
-    moduleChain.publishGrainActivity();
-    freezeStatus.store(moduleChain.freezeStatus(), std::memory_order_relaxed);
-    deEssReductionDb.store(moduleChain.deEssReductionDb(), std::memory_order_relaxed);
-    channelReductionDb.store(moduleChain.channelReductionDb(), std::memory_order_relaxed);
+    for (size_t ch = 0; ch < displayedExpanderReduction.size(); ++ch)
+        displayedExpanderReduction[ch].store(bypassValue.getCurrentValue() >= 0.999f || expanderBlend.getCurrentValue() <= 0.0f
+            ? 0.0f : expander.reductionDb(activeChannels == 1 ? 0 : ch), std::memory_order_relaxed);
+    for (size_t ch = 0; ch < displayedReduction.size(); ++ch)
+        displayedReduction[ch].store(bypassValue.getCurrentValue() >= 0.999f || compressorBlend.getCurrentValue() <= 0.0f
+            ? 0.0f : compressor.reductionDb(activeChannels == 1 ? 0 : ch), std::memory_order_relaxed);
+    for (size_t ch = 0; ch < displayedLimiterReduction.size(); ++ch)
+        displayedLimiterReduction[ch].store(bypassValue.getCurrentValue() >= 0.999f || limiterBlend.getCurrentValue() <= 0.0f
+            ? 0.0f : limiter.reductionDb(activeChannels == 1 ? 0 : ch), std::memory_order_relaxed);
+    for (size_t band = 0; band < dynamis::bandCount; ++band)
+        displayedBandAdjustment[band].store(
+            bypassValue.getCurrentValue() >= 0.999f || multibandBlend.getCurrentValue() <= 0.0f
+                ? 0.0f : multiband.gainAdjustmentDb(band), std::memory_order_relaxed);
+    const bool meteringActive = bypassValue.getCurrentValue() < 0.999f;
+    const auto updateHold = [this, sampleCount](dynamis::PeakHold& marker, float peak, bool active)
+    {
+        if (active) marker.advance(peak, sampleCount, currentSampleRate);
+        else marker.reset();
+    };
+    for (size_t ch = 0; ch < 2; ++ch)
+    {
+        updateHold(expanderHolds[ch], peakExpReduction[ch], meteringActive && expanderBlend.getCurrentValue() > 0.0f);
+        updateHold(compressorHolds[ch], peakCompReduction[ch], meteringActive && compressorBlend.getCurrentValue() > 0.0f);
+        updateHold(limiterHolds[ch], -dynamis::toDb(minimumLimiterGain[ch]), meteringActive && limiterBlend.getCurrentValue() > 0.0f);
+    }
+    for (size_t band = 0; band < dynamis::bandCount; ++band)
+    {
+        const bool active = meteringActive && multibandBlend.getCurrentValue() > 0.0f && multiband.meterActive(band);
+        updateHold(bandHolds[band], peakBandReduction[band], active);
+        updateHold(bandBoostHolds[band], peakBandBoost[band], active);
+    }
+    updatePeakMeters(inPeak, bufferPeaks(main), sampleCount);
 }
 
-void TransformAudioProcessor::getStateInformation(juce::MemoryBlock& destination)
+void DynamisAudioProcessor::getStateInformation(juce::MemoryBlock& destination)
 {
     const juce::ScopedLock lock(midiStateLock);
     auto state = parameters.copyState();
     state.setProperty("schemaVersion", stateSchemaVersion, nullptr);
-    state.setProperty("editorZoomPercent", getEditorZoomPercent(), nullptr);
-    state.setProperty("editorModule", getEditorModule(), nullptr);
+    state.setProperty("instanceZoom", getInstanceZoom(), nullptr);
+    state.setProperty("instanceFxView", static_cast<int>(getInstanceFxView()), nullptr);
     writeMidiMappingsToState(state);
     if (const auto xml = state.createXml())
         copyXmlToBinary(*xml, destination);
 }
 
-void TransformAudioProcessor::setStateInformation(const void* data, int size)
+void DynamisAudioProcessor::setStateInformation(const void* data, int size)
 {
     const auto xml = getXmlFromBinary(data, size);
-    if (xml == nullptr || ! xml->hasTagName("TransformParameters"))
+    if (xml == nullptr || ! xml->hasTagName("DynamisParameters"))
         return;
     auto state = juce::ValueTree::fromXml(*xml);
+    // CompleteCompatibleState intentionally copies only shared/preset
+    // fields and known instance metadata. Validate this product-specific
+    // editor selection from the original host state before completion.
+    double view = 0.0;
+    const bool validView = state.hasProperty("instanceFxView")
+        && dca::presetState::number(state.getProperty("instanceFxView"), view)
+        && view >= 0.0 && view <= 3.0 && std::floor(view) == view;
     if (completeCompatibleState(state, true).failed())
         return;
     if (!validateSequencerTargetState(state)) return;
+    setSidechainAudition(dynamis::AuditionSource::off);
     const juce::ScopedLock lock(midiStateLock);
     restoreMidiMappingsFromState(state);
-    setEditorZoomPercent(static_cast<int>(state.getProperty("editorZoomPercent", getEditorZoomPercent())));
-    setEditorModule(static_cast<int>(state.getProperty("editorModule", getEditorModule())));
+    setInstanceZoom(static_cast<int>(state.getProperty("instanceZoom", getInstanceZoom())));
+    if (validView) setInstanceFxView(static_cast<FxView>(static_cast<int>(view)));
     stripInstanceProperties(state);
     setSavedParameterState(state);
     parameters.replaceState(state);
-    for (int bank = 0; bank < transform::sequencer::bankCount; ++bank)
+    for (int bank = 0; bank < templatefx::sequencer::bankCount; ++bank)
     {
         selectedWaveforms[static_cast<size_t>(bank)] = juce::jlimit(-1, 13, static_cast<int>(state.getProperty("waveform" + juce::String(bank + 1), 4)));
         selectedUserSequences[static_cast<size_t>(bank)] = juce::File();
     }
+    pendingProcessingReset.store(true, std::memory_order_release);
 }
 
-juce::AudioProcessorEditor* TransformAudioProcessor::createEditor()
+juce::AudioProcessorEditor* DynamisAudioProcessor::createEditor()
 {
-    return new TransformAudioProcessorEditor(*this);
+    return new DynamisAudioProcessorEditor(*this);
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
-    return new TransformAudioProcessor();
+    return new DynamisAudioProcessor();
 }

@@ -16,7 +16,10 @@ enum Role : std::size_t { background, panel, inset, border, text, value, track, 
     comboBackground, browserBackground, gridBackground, gateBackground, gridLine,
     targetRow, targetKnob, learnOutline, learnArmed, learnBadge, learnBadgeBorder,
     information, effectAccent, mainPanelBackground, sequencerPanelBackground,
-    effectTop, effectBottom, sequencer1, sequencer2, sequencer3, count };
+    effectTop, effectBottom, sequencer1, sequencer2, sequencer3, fxPower, meterSignal, meterWarning, meterClip, meterReduction,
+    displayBackground, displayGrid, displayText, compressorCurve, compressorThreshold,
+    expanderCurve, expanderThreshold, limiterInputWave, limiterOutputWave, limiterCeiling,
+    crossoverLow, crossoverMid, crossoverHigh, crossoverLine, meterBackground, meterHoldHighlight, displayPanelBackground, displayPanelOutline, count };
 struct RoleInfo { const char* key; const char* title; std::uint32_t factory; };
 inline const std::array<RoleInfo, count> roles {{
     {"background", "Window background", 0xff1b2026},
@@ -52,14 +55,37 @@ inline const std::array<RoleInfo, count> roles {{
     {"learnBadge", "MIDI Learn badge", 0xff316b9f},
     {"learnBadgeBorder", "MIDI Learn badge outline", 0xffa8d8ff},
     {"information", "Information strip / fallback logo", 0xffd3d3d3},
-    {"effectAccent", "Effect accent / popup borders", 0xff0c4346},
+    {"effectAccent", "Effect accent / popup borders", 0xff826caa},
     {"mainPanelBackground", "Main control panel backgrounds", 0xff171b20},
     {"sequencerPanelBackground", "Sequencer panel backgrounds", 0xff171b20},
-    {"effectTop", "Right gradient top / colour bar", juce::Colour(0xff0c4346).brighter(0.25f).getARGB()},
-    {"effectBottom", "Right gradient bottom", juce::Colour(0xff0c4346).darker(0.25f).getARGB()},
+    {"effectTop", "Right gradient top / colour bar", 0xff51416f},
+    {"effectBottom", "Right gradient bottom", 0xff292039},
     {"sequencer1", "Sequencer 1", 0xff65cbb9},
     {"sequencer2", "Sequencer 2", 0xff8d9de0},
-    {"sequencer3", "Sequencer 3", 0xffdb82af}
+    {"sequencer3", "Sequencer 3", 0xffdb82af},
+    {"fxPower", "FX power LEDs", 0xff42d6ff},
+    {"meterSignal", "Meter signal LEDs", 0xff68d74b},
+    {"meterWarning", "Meter warning LEDs", 0xffe9d04f},
+    {"meterClip", "Meter overload LED", 0xfff15b50},
+    {"meterReduction", "Meter reduction LEDs", 0xffe9a744},
+    {"displayBackground", "Display background", 0xff10151a},
+    {"displayGrid", "Display grid / meter ticks", 0xff3b4650},
+    {"displayText", "Display labels / meter values", 0xff8d949e},
+    {"compressorCurve", "Compressor curve", 0xff65cb91},
+    {"compressorThreshold", "Compressor threshold / knee", 0xffcb9165},
+    {"expanderCurve", "Expander curve", 0xff6596cb},
+    {"expanderThreshold", "Expander threshold / hysteresis", 0xffc8c84d},
+    {"limiterInputWave", "Limiter input waveform", 0xff8d949e},
+    {"limiterOutputWave", "Limiter output waveform", 0xffcbc265},
+    {"limiterCeiling", "Limiter ceiling line", 0xffff4a42},
+    {"crossoverLow", "Multiband low region", 0xff65cbb9},
+    {"crossoverMid", "Multiband mid region", 0xff65cbb9},
+    {"crossoverHigh", "Multiband high region", 0xff65cbb9},
+    {"crossoverLine", "Multiband crossover lines", 0xffffde42},
+    {"meterBackground", "Meter background / unlit LEDs", 0xff10151a},
+    {"meterHoldHighlight", "Meter peak-hold highlight", 0xffffcece},
+    {"displayPanelBackground", "Display panel background", 0xff171b20},
+    {"displayPanelOutline", "Display panel outline", 0xff343940}
 }};
 struct Palette
 {
@@ -88,7 +114,9 @@ inline juce::Colour resolve(const Palette& p, Role r, juce::Colour factory)
 inline juce::Colour mapColour(const Palette& p, juce::Colour factory)
 {
     const auto rgb=opaque(factory.getARGB());
-    for (std::size_t i=0; i<count; ++i)
+    // Display roles are explicit only: changing one may never remap a
+    // shared control ink, even where their factory RGB values coincide.
+    for (std::size_t i=0; i<meterSignal; ++i)
         if (rgb==roles[i].factory) return resolve(p,static_cast<Role>(i),factory);
     switch(rgb)
     {
@@ -105,7 +133,7 @@ inline juce::Colour mapColour(const Palette& p, juce::Colour factory)
 }
 inline Role sequencerRole(int bank) noexcept
 { return static_cast<Role>(static_cast<std::size_t>(sequencer1) + static_cast<std::size_t>(juce::jlimit(0, 2, bank))); }
-// GUI-owned provider; the underlying live theme is shared across Simulant instances.
+// GUI-owned provider; the underlying live theme is shared across Template instances.
 struct PaletteProvider
 {
     virtual ~PaletteProvider() = default;

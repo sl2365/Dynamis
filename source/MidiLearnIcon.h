@@ -2,7 +2,7 @@
 
 // Vector MIDI socket: designed for the 26 px shared toolbar button.
 // No raster resampling, cached images or process-lifetime graphics objects.
-namespace transform::artwork {
+namespace templatefx::artwork {
 inline void drawMidiLearnIcon(juce::Graphics& g, juce::Rectangle<float> bounds,
                               juce::Colour colour)
 {
@@ -38,4 +38,4 @@ inline void drawMidiLearnIcon(juce::Graphics& g, juce::Rectangle<float> bounds,
                       centre.y + pin[1] * scale - radius,
                       radius * 2.0f, radius * 2.0f);
 }
-} // namespace transform::artwork
+} // namespace templatefx::artwork
