@@ -545,6 +545,7 @@ juce::Result DynamisAudioProcessor::completeCompatibleState(juce::ValueTree& sta
         [](int schema)
         {
             if (schema == stateSchemaVersion) return static_cast<int>(targets.size());
+            if (schema == 1) return 74;
             return -1;
         },
         isTargetAssignmentId, targetParameterId, juce::Identifier("instanceZoom"), hostState);
@@ -937,6 +938,13 @@ DynamisAudioProcessor::createParameterLayout()
     for (const auto* name : dynamis::fxOrderNames) orderNames.add(name);
     layout.push_back(std::make_unique<APC>(juce::ParameterID("fxOrder", 1), "FX Processing Order",
         orderNames, 0, juce::AudioParameterChoiceAttributes().withAutomatable(false)));
+    layout.push_back(std::make_unique<APF>(juce::ParameterID("limKnee", 1), "Limiter Knee",
+        juce::NormalisableRange<float>(0.0f, 24.0f, 0.1f), 0.0f, db));
+    for (const auto* id : { "limReleaseShape", "limTransientShape" })
+        layout.push_back(std::make_unique<APF>(juce::ParameterID(id, 1),
+            juce::String(id) == "limReleaseShape" ? "Limiter Release Shape" : "Limiter Transient Shape",
+            juce::NormalisableRange<float>(-100.0f, 100.0f, 0.1f), 0.0f,
+            juce::AudioParameterFloatAttributes().withLabel("%")));
     return { layout.begin(), layout.end() };
 }
 
@@ -1003,6 +1011,9 @@ void DynamisAudioProcessor::bindParameterPointers()
     raw.limLookahead = bind("limLookahead");
     raw.limOversampling = bind("limOversampling");
     raw.limTruePeak = bind("limTruePeak");
+    raw.limKnee = bind("limKnee");
+    raw.limReleaseShape = bind("limReleaseShape");
+    raw.limTransientShape = bind("limTransientShape");
     raw.fxOrder = bind("fxOrder");
     raw.mix = bind(ParameterIds::mix);
     raw.output = bind(ParameterIds::output);
@@ -1257,6 +1268,10 @@ void DynamisAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
     setSidechainAudition(dynamis::AuditionSource::off);
     sidechainAudition.prepare(currentSampleRate);
     deltaMonitor.prepare(currentSampleRate);
+    limiterMatch.prepare(currentSampleRate);
+    masteringStats.prepare(currentSampleRate);
+    statsWasActive = false;
+    publishMasteringStats();
     fxOrderTransition.prepare(currentSampleRate, juce::roundToInt(load(raw.fxOrder)));
     sidechainMonitorTail = 0;
     compAwake = expAwake = mbAwake = false;
@@ -1317,6 +1332,7 @@ void DynamisAudioProcessor::releaseResources()
     setSidechainAudition(dynamis::AuditionSource::off);
     sidechainAudition.reset();
     deltaMonitor.reset();
+    limiterMatch.reset();
     sidechainMonitorTail = 0;
     compAwake = expAwake = mbAwake = false;
     resetMeterHolds();
@@ -1389,6 +1405,7 @@ void DynamisAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffe
     setSidechainAudition(dynamis::AuditionSource::off);
     sidechainAudition.reset();
     deltaMonitor.reset();
+    limiterMatch.reset();
     sidechainMonitorTail = 0;
     fxOrderTransition.reset(juce::roundToInt(load(raw.fxOrder)));
     resetReductionHolds();
@@ -1407,6 +1424,9 @@ void DynamisAudioProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffe
     updateLimiterLatency();
     if (waveformWasRequested) waveformHistory.reset();
     waveformWasRequested = false;
+    if (statsWasActive) masteringStats.pause();
+    statsWasActive = false;
+    if (statsResetRequested.exchange(false, std::memory_order_relaxed)) { masteringStats.reset(); publishMasteringStats(); }
     if (main.getNumChannels() > 0)
     {
         auto* l = main.getWritePointer(0);
@@ -1452,7 +1472,11 @@ void DynamisAudioProcessor::processBlock(
         limiter.resetGain();
         multiband.reset();
         waveformHistory.reset();
+        masteringStats.reset();
+        publishMasteringStats();
+        statsWasActive = false;
         deltaMonitor.reset();
+        limiterMatch.reset();
         sidechainAudition.reset();
         sidechainMonitorTail = 0;
         compAwake = expAwake = mbAwake = false;
@@ -1673,12 +1697,14 @@ void DynamisAudioProcessor::processBlock(
         setSidechainAudition(dynamis::AuditionSource::off);
         sidechainAudition.reset();
         deltaMonitor.reset();
+        limiterMatch.reset();
         sidechainMonitorTail = 0;
         audition = dynamis::AuditionSource::off;
     }
     else if (load(raw.bypass) >= 0.5f
         || (audition == dynamis::AuditionSource::compressor && load(raw.compEnabled) < 0.5f)
-        || (audition == dynamis::AuditionSource::expander && load(raw.expEnabled) < 0.5f))
+        || (audition == dynamis::AuditionSource::expander && load(raw.expEnabled) < 0.5f)
+        || (audition == dynamis::AuditionSource::match && load(raw.limEnabled) < 0.5f))
     {
         int expected = static_cast<int>(audition);
         auditionRequested.compare_exchange_strong(expected, 0, std::memory_order_relaxed);
@@ -1756,7 +1782,9 @@ void DynamisAudioProcessor::processBlock(
     limiterBlend.setTargetValue(load(raw.limEnabled) >= 0.5f ? 1.0f : 0.0f);
     const float ceilingDb = sequenced(limiterCeilingTargetChoice, raw.limCeiling);
     limiter.configure(ceilingDb, sequenced(limiterReleaseTargetChoice, raw.limRelease),
-        sequenced(limiterHoldTargetChoice, raw.limHold));
+        sequenced(limiterHoldTargetChoice, raw.limHold), sequenced(limiterKneeTargetChoice, raw.limKnee),
+        0.01f * sequenced(limiterReleaseShapeTargetChoice, raw.limReleaseShape),
+        0.01f * sequenced(limiterTransientShapeTargetChoice, raw.limTransientShape));
     limiterLink.setTargetValue(sequenced(limiterLinkTargetChoice, raw.limLink) * 0.01f);
     limiterAuto.setTargetValue(load(raw.limAuto) >= 0.5f ? 1.0f : 0.0f);
     limiterDrive.setTargetValue(dynamis::fromDb(ceilingDb - sequenced(limiterThresholdTargetChoice, raw.limThreshold)));
@@ -1765,6 +1793,14 @@ void DynamisAudioProcessor::processBlock(
         && load(raw.bypass) < 0.5f;
     if (monitor != waveformWasRequested) waveformHistory.reset();
     waveformWasRequested = monitor;
+    if (statsResetRequested.exchange(false, std::memory_order_relaxed))
+    {
+        masteringStats.reset(); publishMasteringStats();
+    }
+    const bool statsActive = monitor && !isNonRealtime()
+        && (audition == dynamis::AuditionSource::off || audition == dynamis::AuditionSource::match);
+    if (!statsActive && statsWasActive) masteringStats.pause();
+    statsWasActive = statsActive;
     mixValue.setTargetValue(juce::jlimit(
         0.0f, 1.0f, sequenced(templatefx::sequencer::mixTargetChoice,
             raw.mix) * 0.01f));
@@ -1917,7 +1953,7 @@ void DynamisAudioProcessor::processBlock(
         // independent of MIX and the output Gate but controlled by OUT.
         // The normal DSP remains running and final limiting still applies.
         // Mutually exclusive monitors: fade Delta out before engaging LISTEN.
-        sidechainAudition.setTarget(audition == dynamis::AuditionSource::delta || deltaMonitor.active()
+        sidechainAudition.setTarget(audition == dynamis::AuditionSource::delta || deltaMonitor.active() || limiterMatch.active()
             ? dynamis::AuditionSource::off : audition);
         const bool keyWasMonitored = sidechainAudition.active();
         const auto monitored = sidechainAudition.process({ processedL, processedR },
@@ -1975,10 +2011,21 @@ void DynamisAudioProcessor::processBlock(
                 bypass >= 0.999f ? sanitiseSample(delayed.dry[1], 64.0f) : waveInR,
                 bypass >= 0.999f ? sanitiseSample(delayed.dry[0], 64.0f) : sanitiseSample(processedL, 64.0f),
                 bypass >= 0.999f ? sanitiseSample(delayed.dry[1], 64.0f) : sanitiseSample(processedR, 64.0f));
+        const bool normalMonitor = !sidechainAudition.active() && sidechainMonitorTail == 0 && !deltaMonitor.active();
+        if (statsActive && normalMonitor && bypass <= 0.0f && limMix >= 1.0f)
+            masteringStats.process({ sanitiseSample(processedL, 64.0f), sanitiseSample(processedR, 64.0f) },
+                juce::jmin(quality.gain[0], quality.gain[activeChannels == 1 ? 0 : 1]), activeChannels == 1);
+        const bool matchWanted = audition == dynamis::AuditionSource::match && normalMonitor;
+        if (monitor || matchWanted || limiterMatch.active())
+        {
+            const auto result = limiterMatch.process(delayed.raw, { processedL, processedR }, matchWanted,
+                normalMonitor && (audition == dynamis::AuditionSource::off || matchWanted));
+            processedL = result[0]; processedR = result[1];
+        }
         if (audition == dynamis::AuditionSource::delta || deltaMonitor.active())
         {
             const auto output = deltaMonitor.process({ processedL, processedR }, delayed.dry,
-                audition == dynamis::AuditionSource::delta && !sidechainAudition.active() && sidechainMonitorTail == 0);
+                audition == dynamis::AuditionSource::delta && !sidechainAudition.active() && sidechainMonitorTail == 0 && !limiterMatch.active());
             processedL = output[0]; processedR = output[1];
         }
         left[sample] = sanitiseSample(
@@ -1987,6 +2034,7 @@ void DynamisAudioProcessor::processBlock(
             right[sample] = sanitiseSample(
                 processedR + (delayed.dry[1] - processedR) * bypass, 64.0f);
     }
+    if (statsActive) publishMasteringStats();
     // Publish one coherent display snapshot after the final audio sample.
     std::uint32_t displaySnapshot = static_cast<std::uint32_t>(gateActiveStep + 1) << 18;
     for (int bank = 0; bank < bankCount; ++bank)

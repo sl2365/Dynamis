@@ -5,6 +5,7 @@
 #include "SharedThemeStore.h"
 #include "DynamicsDSP.h"
 #include "LimiterQuality.h"
+#include "MasteringMonitor.h"
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -104,6 +105,12 @@ public:
     }
     void setWaveformMonitoring(bool active) noexcept { waveformRequested.store(active, std::memory_order_relaxed); }
     dynamis::WaveformHistory::Snapshot limiterWaveform() const noexcept { return waveformHistory.snapshot(); }
+    void resetMasteringStats() noexcept { statsResetRequested.store(true, std::memory_order_relaxed); }
+    dynamis::MasteringStats::Snapshot masteringSnapshot() const noexcept
+    {
+        return { statsPeak.load(std::memory_order_relaxed), statsReduction.load(std::memory_order_relaxed),
+            statsLoudness.load(std::memory_order_relaxed), statsClips.load(std::memory_order_relaxed) };
+    }
     static juce::AudioProcessorValueTreeState::ParameterLayout
         createParameterLayout();
     static juce::File getDataDirectory();
@@ -169,7 +176,7 @@ private:
     void writeMidiMappingsToState(juce::ValueTree&) const;
     void restoreMidiMappingsFromState(juce::ValueTree&);
     void notifyMidiMappingChanged();
-    static constexpr int stateSchemaVersion = 1;
+    static constexpr int stateSchemaVersion = 2;
     static constexpr int channelCount = 2;
 
     using LinearSmoother = juce::SmoothedValue<
@@ -221,6 +228,9 @@ private:
         std::atomic<float>* limLookahead = nullptr;
         std::atomic<float>* limOversampling = nullptr;
         std::atomic<float>* limTruePeak = nullptr;
+        std::atomic<float>* limKnee = nullptr;
+        std::atomic<float>* limReleaseShape = nullptr;
+        std::atomic<float>* limTransientShape = nullptr;
         std::atomic<float>* fxOrder = nullptr;
         std::atomic<float>* mix = nullptr;
         std::atomic<float>* output = nullptr;
@@ -293,6 +303,20 @@ private:
     dynamis::WaveformHistory waveformHistory;
     dynamis::SidechainAudition sidechainAudition;
     dynamis::DeltaMonitor deltaMonitor;
+    dynamis::LimiterMatch limiterMatch;
+    dynamis::MasteringStats masteringStats;
+    std::atomic<bool> statsResetRequested { false };
+    std::atomic<float> statsPeak { 0 }, statsReduction { 0 }, statsLoudness { -100 };
+    std::atomic<std::uint32_t> statsClips { 0 };
+    bool statsWasActive = false;
+    void publishMasteringStats() noexcept
+    {
+        const auto snapshot = masteringStats.snapshot();
+        statsPeak.store(snapshot.truePeak, std::memory_order_relaxed);
+        statsReduction.store(snapshot.reduction, std::memory_order_relaxed);
+        statsLoudness.store(snapshot.integrated, std::memory_order_relaxed);
+        statsClips.store(snapshot.clips, std::memory_order_relaxed);
+    }
     dynamis::FxOrderTransition fxOrderTransition;
     int sidechainMonitorTail = 0;
     bool compAwake = false, expAwake = false, mbAwake = false;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Dynamis VERSION 1.30.10 LANGUAGES C CXX)
+project(Dynamis VERSION 1.31.1 LANGUAGES C CXX)
 
 set(JUCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../../_Tools/JUCE/_9.0.4")
 if(NOT EXISTS "${JUCE_DIR}/CMakeLists.txt")
@@ -36,8 +36,8 @@ juce_add_binary_data(DynamisResources SOURCES ${ARTWORK_SOURCES})
 
 juce_generate_juce_header(Dynamis)
 target_sources(Dynamis PRIVATE
-    PluginProcessor.cpp PluginProcessor.h PresetStateCompatibility.h DynamicsDSP.h LimiterQuality.h
-    PluginEditor.cpp PluginEditor.h MidiLearnIcon.h InterfaceStateLogic.h SharedHeaderLayout.h
+    PluginProcessor.cpp PluginProcessor.h PresetStateCompatibility.h DynamicsDSP.h LimiterQuality.h MasteringMonitor.h
+    PluginEditor.cpp PluginEditor.h CentreDetent.h CentreDetentedSlider.h MidiLearnIcon.h InterfaceStateLogic.h SharedHeaderLayout.h
     ThemePalette.h SharedThemeStore.h ThemeBackdrop.h ComponentThemeEditor.h
     TemplateSequencer.h)
 target_compile_features(Dynamis PRIVATE cxx_std_17)

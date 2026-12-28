@@ -599,7 +599,7 @@ private:
 
 // Temporary editor-only monitoring. The dry endpoint is returned exactly;
 // key audio replaces (rather than adds to) the normal path while auditioning.
-enum class AuditionSource : int { off = 0, compressor = 1, expander = 2, delta = 3 };
+enum class AuditionSource : int { off = 0, compressor = 1, expander = 2, delta = 3, match = 4 };
 
 // The final limiter remains downstream of all six zero-latency orders,
 // global mix, output gain and Gate. Choice zero is the historical order.
@@ -1199,9 +1199,12 @@ public:
         applied = { 1.0f, 1.0f };
     }
 
-    void configure(float ceilingDb, float releaseMs, double sr, float holdMs = 0.0f) noexcept
+    void configure(float ceilingDb, float releaseMs, double sr, float holdMs = 0.0f, float kneeDb = 0.0f, float shape = 0.0f) noexcept
     {
         ceiling = fromDb(ceilingDb);
+        kneeTarget = std::clamp(kneeDb, 0.0f, 24.0f);
+        shapeTarget = std::clamp(shape, -1.0f, 1.0f);
+        shapeSmoothing = timeCoefficient(10.0f, sr);
         release = timeCoefficient(releaseMs, sr);
         fastRelease = timeCoefficient(releaseMs * 0.35f, sr);
         slowRelease = timeCoefficient(releaseMs * 3.0f, sr);
@@ -1212,9 +1215,23 @@ public:
 
     std::array<float, 2> process(float left, float right, float link = 1.0f, float automatic = 0.0f) noexcept
     {
+        knee = kneeTarget + shapeSmoothing * (knee - kneeTarget);
+        releaseShape = shapeTarget + shapeSmoothing * (releaseShape - shapeTarget);
+        if (std::abs(knee - kneeTarget) < 0.00001f) knee = kneeTarget;
+        if (std::abs(releaseShape - shapeTarget) < 0.00001f) releaseShape = shapeTarget;
         const auto targetFor = [this](float sample)
         {
             const float peak = std::abs(sample);
+            if (knee > 0.0f && peak > 0.0f)
+            {
+                const float level = toDb(peak / ceiling);
+                const float half = knee * 0.5f;
+                if (level > -half && level < half)
+                {
+                    const float distance = level + half;
+                    return fromDb(-distance * distance / (2.0f * knee));
+                }
+            }
             return peak > ceiling ? ceiling / peak : 1.0f;
         };
         const float targetL = targetFor(left), targetR = targetFor(right);
@@ -1262,6 +1279,7 @@ private:
     {
         float gain = 1.0f;
         float activity = 0.0f;
+        float releaseSpan = 0.0f;
         int remaining = 0;
     };
 
@@ -1278,6 +1296,7 @@ private:
         if (target <= state.gain)
         {
             state.gain = target;
+            state.releaseSpan = 1.0f - target;
             if (target < 1.0f) state.remaining = holdSamples;
         }
         else if (state.remaining > 0)
@@ -1293,6 +1312,13 @@ private:
                 const float adaptive = fastRelease + sustained * (slowRelease - fastRelease);
                 coefficient += automatic * (adaptive - release);
             }
+            if (releaseShape != 0.0f)
+            {
+                const float gap = target - state.gain;
+                const float fraction = std::clamp(gap / std::max(state.releaseSpan, gap), 0.0f, 1.0f);
+                const float scale = 1.0f + 0.75f * releaseShape * (1.0f - 2.0f * fraction);
+                coefficient = std::clamp(1.0f - (1.0f - coefficient) * scale, 0.0f, 1.0f);
+            }
             state.gain = target + coefficient * (state.gain - target);
         }
         return state.gain;
@@ -1303,6 +1329,7 @@ private:
     std::array<float, 2> applied { 1.0f, 1.0f };
     float ceiling = 1.0f, release = 0.0f;
     float fastRelease = 0.0f, slowRelease = 0.0f, activityAttack = 0.0f, activityRelease = 0.0f;
+    float knee = 0.0f, kneeTarget = 0.0f, releaseShape = 0.0f, shapeTarget = 0.0f, shapeSmoothing = 0.0f;
     int holdSamples = 0;
 };
 
@@ -1327,7 +1354,7 @@ public:
         head = tail = count = clock = position = used = 0;
         sum = static_cast<double>(window);
     }
-    float process(float value) noexcept
+    float process(float value, float shape = 0.0f) noexcept
     {
         if (window == 1) return value;
         const auto n = minima.size();
@@ -1352,7 +1379,14 @@ public:
         sum += static_cast<double>(minimum) - static_cast<double>(previous);
         average[position] = minimum;
         if (++position == window) position = 0;
-        return static_cast<float>(std::clamp(sum / static_cast<double>(window), 0.0, 1.0));
+        const float mean = static_cast<float>(std::clamp(sum / static_cast<double>(window), 0.0, 1.0));
+        if (shape == 0.0f) return mean;
+        // Warp the linear ramp with a bounded quadratic shoulder. Positive
+        // shape eases into attenuation sooner; negative keeps the onset sharper.
+        const float depth = std::max(0.0f, 1.0f - minimum);
+        if (depth <= 0.000001f) return mean;
+        const float p = std::clamp((1.0f - mean) / depth, 0.0f, 1.0f);
+        return std::clamp(mean - shape * depth * p * (1.0f - p), 0.0f, 1.0f);
     }
 private:
     struct Entry { float gain = 1.0f; std::size_t time = 0; };

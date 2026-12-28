@@ -214,6 +214,9 @@ Controls final output peaks after all other effects, global MIX, OUT and the out
 | HOLD | Pauses recovery after a peak without delaying attack on new peaks | 0–100 ms | 0 ms |
 | LINK | Independent to linked stereo gain reduction | 0–100% | 100% |
 | A | Programme-dependent Automatic Release | Off/On | Off |
+| KNEE | Soft transition into limiting below the ceiling | 0–24 dB | 0 dB |
+| REL SHAPE | Earlier fast to gentler initial recovery | −100% to 100% | 0% |
+| TR SHAPE | Sharper to earlier/smoother lookahead attenuation | −100% to 100% | 0% |
 | LOOK | Lookahead | Off / 1 / 2 / 5 / 10 ms | Off |
 | OS | Oversampling | Off / 2x / 4x / 8x | Off |
 | TP | Post-decimation inter-sample peak protection | Off/On | Off |
@@ -238,9 +241,17 @@ LOOK and OS are separate vertical radio columns; TP is independent. Current sele
 
 The three delays add together and apply to the entire signal, including limiter power off, MIX, LISTEN, internal and host bypass. The host receives the reported latency for compensation. Turn all three options Off to return to zero latency. Change quality settings with playback stopped where possible, since live delay changes can cause discontinuities or host compensation artefacts.
 
-REL, LINK and HOLD support automation, MIDI Learn and sequencing; A, LOOK, OS and TP support automation and MIDI Learn. Quality settings are saved; older presets default to Off for lookahead.
+REL, LINK, HOLD, KNEE, REL SHAPE and TR SHAPE support automation, MIDI Learn and sequencing; A, LOOK, OS and TP support automation and MIDI Learn. Quality settings are saved; older presets default to Off for lookahead.
 
 > **Ceiling protection:** The limiter enforces the sample ceiling in the normal processed path, including parallel mixing and OUT gain changes. Global bypass, Delta monitoring and brief limiter power crossfades are exceptions. TP is estimated true-peak protection, not a certified ITU-R measurement or a guarantee under arbitrary reconstruction filters or automated quality/ceiling transitions. Verify important masters with an independent true-peak meter.
+
+#### Shaping and mastering monitoring
+
+- **KNEE:** At zero the original limiter is unchanged. Raise it for gradual gain reduction before the hard ceiling, trading loudness for a smoother transition.
+- **REL SHAPE:** Negative values recover faster initially and ease towards the end; positive values recover more gently initially. REL and Automatic Release remain the timing reference.
+- **TR SHAPE:** Negative values retain a sharper onset; positive values begin gain reduction earlier. LOOK must be on. All shapes default to neutral and the existing sample guard remains active.
+- **MATCH (= icon):** Temporary, linked attenuation-only RMS level matching using the latency-aligned, undriven input to LMTR and the normal limited output. It never boosts a quieter result. Toggle LMTR power for the unprocessed comparison; MATCH cancels on leaving LMTR, bypass, preset load, editor closure, LISTEN, Delta and offline rendering. Turn it off before recording.
+- **RESET (circular arrow icon):** Clears mastering statistics. The display reports maximum estimated 4× true peak (dBTP), maximum gain reduction, reconstructed sample-interval counts exceeding 0 dBFS, and approximate integrated K-weighted gated loudness (LUFS). Measurements use normal audio before MATCH, pause when LMTR is disabled/hidden and exclude other audition modes and offline rendering. The 400 ms windows, 100 ms hops and bounded 0.1 LU histogram implement an approximate BS.1770-style measurement; verify delivery levels with an independent meter.
 
 ### Expander and Noise Gate (EXP)
 
@@ -350,10 +361,10 @@ Each meter holds its maximum in a bright segment for 1.5 seconds and then falls 
 | Randomise | Varies compressor threshold, ratio, knee and timing without changing makeup, output, mix or sequencing. |
 | Middle-click | Reset a parameter to its factory INIT value. |
 | Left double-click | Restore the current saved preset value. |
-| Shift-drag / scroll | Fine adjustment. Continuous knobs have no magnetic snapping at endpoints or neutral; valid increments remain unchanged. |
+| Shift-drag / scroll | Fine adjustment. Bipolar knobs have a centre detent at the exact neutral value; Shift-drag and scrolling can leave it by one legal increment. No endpoint snapping. |
 | Preset browser | Browse folders, save, Save As, favourite, copy/paste or delete using the standard confirmation dialogs. |
 
-Default/INIT is created if absent and is never automatically overwritten. Abbreviated control labels retain full parameter help and numerical units. Circular A buttons use gold outline and lettering with a muted yellow fill when active, grey when off/inactive. MIDI Learn highlighting follows their circular shape.
+Default/INIT is created if absent and is never automatically overwritten. Older Dynamis presets with missing or blank settings load those settings from factory defaults, not the current instance. Save or Save As writes all current settings; loading alone never modifies the file. Older or schema-less presets with unknown sequencer target indices default those assignments safely rather than guessing. Abbreviated control labels retain full parameter help and numerical units. Circular A buttons use gold outline and lettering with a muted yellow fill when active, grey when off/inactive. MIDI Learn highlighting follows their circular shape.
 
 ### Sequencers and Gate
 
@@ -385,7 +396,7 @@ THEME blends artwork into the gradient, while Hide Bar independently controls th
 | --- | --- |
 | Display and plots | Panel background/outline, plot background, grid and text |
 | Compressor / Expander | Transfer curves and threshold indications |
-| Limiter | Input/output waveforms and ceiling |
+| Limiter | Input/output waveforms, ceiling, maximum true peak/GR, clips and integrated LUFS |
 | Multiband | Frequency-region colours and crossover lines |
 | Meters | Four LED colours, unlit background and peak-hold highlight |
 
@@ -439,7 +450,7 @@ If the build fails, check or send `Results.log`.
 | LMTR | Verify ceiling, waveform, LINK, HOLD, automatic release, all LOOK/OS choices and TP. Check reported latency/PDC, dry/bypass alignment and offline render timing. Compare true peaks with an independent meter. |
 | EXP | Verify expansion and gate threshold, knee, hysteresis, hold, opening/closing timing, Peak/RMS, automatic release, linking and independent stereo GR holds. |
 | Sidechain | Test both detector filters, independent COMP/EXP selection, mono/stereo keys, silent and inactive buses; no key leakage during normal playback. |
-| Monitoring | Test Δ and LISTEN levels, fades, mutual exclusion, latency alignment, cancellation, mono fold-down and offline export. |
+| Monitoring | Test Δ, LISTEN and MATCH levels, fades, mutual exclusion, latency alignment, cancellation, mono fold-down and offline export. Verify the mastering statistics and RESET. |
 | Controls | Verify full units, knob travel near endpoints, grouped choice mapping, MIDI Learn highlights, inactive A styling, host automation, sequencer targets and Gate. |
 | Interface | Confirm disabled displays stop updating, peak holds and L/R alignment, display swatches, theme recall, INIT, zoom and FX page retention after focus/reopen, preset and project recall. |
 | Performance | Monitor CPU, including when effects are disabled and when limiter quality settings are enabled. |
@@ -452,6 +463,7 @@ The source includes independent test suites:
 | --- | --- |
 | `tests/CompressorTests.cpp` | Compressor and expander detector/envelope behaviour, transfer curves, character, sidechain monitoring, knob mapping, limiter timing and ceiling, multiband unity reconstruction, crossover combinations, compression directions, band linking/blending, solo and peak holds. |
 | `tests/LimiterQualityTests.cpp` | Native/LOOK regression, OS/TP combinations, latency and bypass taps, DC/impulse response, ceiling bounds, independent 16-phase peak reconstruction, power wake-up and live quality switching. |
+| `tests/MasteringTests.cpp` | Soft knee, recovery and anticipation shapes, quality ceiling bounds, MATCH attenuation/fades, estimated peaks, loudness reference, clipping and reset. |
 | `tests/RoutingTests.cpp` | All six processing orders, slot swaps and invalid drops, interrupted/reversed transitions, Delta polarity, nulling, fades, cap/reset and limiter alignment across LOOK/OS/TP combinations. |
 
 Tests cover sample rates from 44.1–192 kHz. Windows compilation, host verification, listening checks and CPU/true-peak measurements remain required as noted in the supplied documentation.

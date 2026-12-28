@@ -2151,9 +2151,7 @@ public:
         moveSlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 56, 14);
         peakSlider.setScrollWheelEnabled(true);
         moveSlider.setScrollWheelEnabled(true);
-        peakSlider.setArcOrigin(0.0);
         peakSlider.setDoubleClickReturnValue(true, 0.0);
-        moveSlider.setArcOrigin(0.0);
         rateAttachment = makeSliderAttachment(templatefx::sequencer::bankId("sequencerRate", bankIndex), rateSlider);
         startAttachment = makeSliderAttachment(templatefx::sequencer::bankId("sequencerStart", bankIndex), startSlider);
         endAttachment = makeSliderAttachment(templatefx::sequencer::bankId("sequencerEnd", bankIndex), endSlider);
@@ -2635,12 +2633,13 @@ private:
     }
 
     std::unique_ptr<SliderAttachment> makeSliderAttachment(
-        const juce::String& id, juce::Slider& slider)
+        const juce::String& id, PrecisionSlider& slider)
     {
         if (processor.isMidiLearnTarget(id))
             slider.getProperties().set("midiLearnId", id);
-        return std::make_unique<SliderAttachment>(processor.parameters,
-                                                   id, slider);
+        auto attachment = std::make_unique<SliderAttachment>(processor.parameters, id, slider);
+        slider.configureBipolarDetent();
+        return attachment;
     }
 
     void configureSavedReset(PrecisionSlider& slider, juce::String id)
@@ -3190,10 +3189,10 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawRotarySlider(
 
     float fillStartAngle = startAngle;
     float fillEndAngle = angle;
-    if (static_cast<bool>(slider.getProperties().getWithDefault("hasArcOrigin", false)))
+    if (static_cast<bool>(slider.getProperties().getWithDefault("hasCentreDetent", false)))
     {
         const double arcOrigin = static_cast<double>(slider.getProperties()
-            .getWithDefault("arcOriginValue", 0.0));
+            .getWithDefault("centreDetentValue", 0.0));
         const auto normalisedCentre = static_cast<float>(slider.getNormalisableRange()
             .convertTo0to1(arcOrigin));
         const float centreAngle = startAngle + normalisedCentre * (endAngle - startAngle);
@@ -3336,6 +3335,10 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawToggleButton(
         button.getProperties().getWithDefault("sequencerLabelStyle", false));
     const bool standardTextButton = static_cast<bool>(
         button.getProperties().getWithDefault("standardTextButton", false));
+    const bool gainMatchIcon = static_cast<bool>(
+        button.getProperties().getWithDefault("gainMatchIcon", false));
+    const bool statisticsResetIcon = static_cast<bool>(
+        button.getProperties().getWithDefault("statisticsResetIcon", false));
     const bool midiIcon = static_cast<bool>(button.getProperties().getWithDefault("midiLearnIcon", false));
     const bool yellowActive = static_cast<bool>(button.getProperties().getWithDefault("yellowActive", false));
     const bool active = button.getToggleState();
@@ -3367,7 +3370,8 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawToggleButton(
 
     if (snowflakeIcon || listIcon || themeGearIcon || presetArrowDirection != 0
         || saveIcon || saveAsIcon || folderIcon || rangeLinkIcon
-        || randomIcon || mixLockIcon || standardTextButton || midiIcon)
+        || randomIcon || mixLockIcon || standardTextButton || midiIcon
+        || gainMatchIcon || statisticsResetIcon)
     {
         const auto buttonBounds = bounds.reduced(0.5f);
         if (! mixLockIcon)
@@ -3426,6 +3430,37 @@ void DynamisAudioProcessorEditor::LookAndFeel::drawToggleButton(
             const auto centre = bounds.getCentre();
             symbol.applyTransform(juce::AffineTransform::translation(centre.x - ink.x, centre.y - ink.y));
             g.fillPath(symbol);
+        }
+        else if (gainMatchIcon)
+        {
+            // Equal levels: a centred equals sign, independent of font glyphs.
+            const auto centre = bounds.getCentre();
+            for (float offset : { -2.5f, 2.5f })
+                g.drawLine(centre.x - 5.5f, centre.y + offset,
+                           centre.x + 5.5f, centre.y + offset, 1.8f);
+        }
+        else if (statisticsResetIcon)
+        {
+            // Clockwise circular reset arrow sized for the compact square.
+            const auto centre = bounds.getCentre();
+            constexpr float radius = 5.5f;
+            constexpr float end = juce::MathConstants<float>::twoPi + 0.24f;
+            juce::Path arc;
+            arc.addCentredArc(centre.x, centre.y, radius, radius, 0.0f,
+                              1.15f, end, true);
+            g.strokePath(arc, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved,
+                                                  juce::PathStrokeType::rounded));
+            const juce::Point<float> tangent(std::cos(end), std::sin(end));
+            const juce::Point<float> normal(-tangent.y, tangent.x);
+            const juce::Point<float> tip(centre.x + radius * std::sin(end),
+                                         centre.y - radius * std::cos(end));
+            const auto base = tip - tangent * 3.4f;
+            juce::Path arrow;
+            arrow.startNewSubPath(base + normal * 2.6f);
+            arrow.lineTo(tip);
+            arrow.lineTo(base - normal * 2.6f);
+            g.strokePath(arrow, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved,
+                                                    juce::PathStrokeType::rounded));
         }
         else if (standardTextButton)
         {
@@ -4089,6 +4124,9 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
     limiterDials[2] = addDial("limRelease", "RELEASE", "Recovery time; with AUTO, also sets the scale of programme-dependent release.");
     limiterDials[3] = addDial("limLink", "STEREO LINK", "0% independent left and right limiting; 100% keeps both channels fully linked.");
     limiterDials[4] = addDial("limHold", "HOLD", "Hold gain reduction after a peak before allowing recovery.");
+    limiterDials[5] = addDial("limKnee", "KNEE", "Softens the transition into limiting below the ceiling. Zero retains the hard knee.");
+    limiterDials[6] = addDial("limTransientShape", "TRANSIENT SHAPE", "Shapes the anticipatory gain ramp: negative is sharper, positive starts attenuation sooner. Requires Lookahead.");
+    limiterDials[7] = addDial("limReleaseShape", "RELEASE SHAPE", "Changes recovery shape: negative starts faster, positive starts more gently. Zero retains the original exponential release.");
     mbCrossDials[0] = addDial("mbLowCross", "LOW/MID", "Low and mid band crossover frequency.");
     mbCrossDials[1] = addDial("mbHighCross", "MID/HIGH", "Mid and high band crossover frequency.");
     mbCrossDials[0]->label.setText("LO/MID", juce::dontSendNotification);
@@ -4118,7 +4156,7 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
             "Blend the unprocessed crossover band with its compressed and makeup-adjusted signal. -100% dry, 0% balanced, 100% wet.");
         mbMixDials[band] = dial;
         dial->label.setText("MIX", juce::dontSendNotification);
-        dial->slider.setArcOrigin(50.0);
+        dial->slider.setCentreDetent(50.0);
         dial->slider.textFromValueFunction = [](double value)
         {
             const double signedValue = 2.0 * value - 100.0;
@@ -4171,6 +4209,11 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
     limiterDials[3]->label.setText("LINK", juce::dontSendNotification);
     setUnits(limiterDials[3], "%", 1);
     setUnits(limiterDials[4], " ms", 1);
+    setUnits(limiterDials[5], " dB", 1);
+    setUnits(limiterDials[6], "%", 1);
+    setUnits(limiterDials[7], "%", 1);
+    limiterDials[6]->label.setText("TR SHAPE", juce::dontSendNotification);
+    limiterDials[7]->label.setText("REL SHAPE", juce::dontSendNotification);
     const auto setupButton = [this](juce::ToggleButton& button, const juce::String& label, const juce::String& fullName, const juce::String& tip)
     {
         button.setButtonText(label);
@@ -4445,6 +4488,7 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
         processor.setSidechainAudition(wanted ? source : dynamis::AuditionSource::off);
         sidechainListenButton.setToggleState(wanted, juce::dontSendNotification);
         deltaButton.setToggleState(false, juce::dontSendNotification);
+        limMatchButton.setToggleState(false, juce::dontSendNotification);
     };
     setupButton(deltaButton, juce::String::fromUTF8("\xce\x94"), "Delta Monitoring",
         "Audition the latency-aligned input minus the complete processed output. Temporary monitor only; turn off before recording or exporting.");
@@ -4454,8 +4498,26 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
         processor.setSidechainAudition(wanted ? dynamis::AuditionSource::delta : dynamis::AuditionSource::off);
         deltaButton.setToggleState(wanted, juce::dontSendNotification);
         sidechainListenButton.setToggleState(false, juce::dontSendNotification);
+        limMatchButton.setToggleState(false, juce::dontSendNotification);
     };
     deltaButton.getProperties().set("deltaIcon", true);
+    setupButton(limMatchButton, "MATCH", "Gain-Matched Audition",
+        "Attenuates the normal limiter output towards its aligned undriven input RMS level. Temporary monitoring only; turn off before recording. Does not boost or change the statistics.");
+    limMatchButton.getProperties().set("gainMatchIcon", true);
+    limMatchButton.onClick = [this]
+    {
+        const bool wanted = limMatchButton.getToggleState() && bypassButton.getToggleState()
+            && limPowerButton.getToggleState() && fxView == FxView::limiter && !presetBrowserOpen;
+        processor.setSidechainAudition(wanted ? dynamis::AuditionSource::match : dynamis::AuditionSource::off);
+        limMatchButton.setToggleState(wanted, juce::dontSendNotification);
+        sidechainListenButton.setToggleState(false, juce::dontSendNotification);
+        deltaButton.setToggleState(false, juce::dontSendNotification);
+    };
+    setupButton(limStatsResetButton, "RESET", "Reset Mastering Statistics",
+        "Clears maximum estimated true peak, gain reduction, clipping count and integrated loudness.");
+    limStatsResetButton.getProperties().set("statisticsResetIcon", true);
+    limStatsResetButton.setClickingTogglesState(false);
+    limStatsResetButton.onClick = [this] { processor.resetMasteringStats(); };
     compPowerButton.getProperties().set("midiLearnId", "compEnabled");
     limPowerButton.getProperties().set("midiLearnId", "limEnabled");
     compPowerAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
@@ -4465,7 +4527,7 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
     mixDial = addDial(
         "mix", "MIX",
         "Blend dry and processed audio.");
-    mixDial->slider.setArcOrigin(50.0);
+    mixDial->slider.setCentreDetent(50.0);
     mixDial->slider.setDoubleClickReturnValue(true, 100.0);
     mixDial->slider.textFromValueFunction = [](double value)
     {
@@ -4479,7 +4541,6 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
         "output", "OUT",
         "Adjust the output level before the limiter. 0 dB is unity gain.");
     setUnits(outputDial, " dB", 1);
-    outputDial->slider.setArcOrigin(0.0);
     outputDial->slider.setDoubleClickReturnValue(true, 0.0);
     themeDial = addDial(
         "", "THEME",
@@ -4556,7 +4617,7 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
     browserMixDial->slider.setTextBoxStyle(
         juce::Slider::NoTextBox, false, 0, 0);
     browserMixDial->slider.getProperties().set("afterglowTopBarKnob", true);
-    browserMixDial->slider.setArcOrigin(50.0);
+    browserMixDial->slider.setCentreDetent(50.0);
     browserMixDial->slider.setDoubleClickReturnValue(true, 100.0);
     browserMixDial->slider.textFromValueFunction = [](double value)
     {
@@ -5054,6 +5115,7 @@ DynamisAudioProcessorEditor::Dial* DynamisAudioProcessorEditor::addDial(
             travel.interval = original.interval;
             dial->slider.setNormalisableRange(travel);
         }
+        dial->slider.configureBipolarDetent();
         if (auto* parameter = processor.parameters.getParameter(id))
         {
             const double initValue = parameter->convertFrom0to1(parameter->getDefaultValue());
@@ -5332,7 +5394,9 @@ void DynamisAudioProcessorEditor::updatePresetBrowserVisibility()
     limOversamplingHeading.setVisible(limPage);
     for (auto& radio : limLookaheadRadios) radio.setVisible(limPage);
     for (auto& radio : limOversamplingRadios) radio.setVisible(limPage);
-    limTruePeakButton.setVisible(!presetBrowserOpen && fxView == FxView::limiter);
+    limTruePeakButton.setVisible(limPage);
+    limMatchButton.setVisible(limPage);
+    limStatsResetButton.setVisible(limPage);
     const bool compPage = !presetBrowserOpen && fxView == FxView::compressor;
     compRmsButton.setVisible(compPage);
     compAutoButton.setVisible(compPage);
@@ -5345,6 +5409,7 @@ void DynamisAudioProcessorEditor::updatePresetBrowserVisibility()
         || audition == dynamis::AuditionSource::expander, juce::dontSendNotification);
     deltaButton.setVisible(!presetBrowserOpen);
     deltaButton.setToggleState(audition == dynamis::AuditionSource::delta, juce::dontSendNotification);
+    limMatchButton.setToggleState(audition == dynamis::AuditionSource::match, juce::dontSendNotification);
     processor.setWaveformMonitoring(fxView == FxView::limiter && !presetBrowserOpen && isShowing() && selectedFxDisplayActive());
     information.setVisible(! presetBrowserOpen);
     if (presetBrowserOpen) setMidiLearnOpen(false);
@@ -6499,7 +6564,10 @@ void DynamisAudioProcessorEditor::paint(juce::Graphics& g)
         const auto waveformInInk = templateTheme::colour(palette, templateTheme::limiterInputWave);
         const auto waveformOutInk = templateTheme::colour(palette, templateTheme::limiterOutputWave);
         const auto ceilingInk = templateTheme::colour(palette, templateTheme::limiterCeiling);
-        const juce::Rectangle<float> plot(49.0f, 84.0f, 150.0f, 122.0f);
+        // LMTR reclaims the former button row and unused left/bottom margins.
+        // Keep the other dynamics curves and the shared stereo meters fixed.
+        const auto plot = waveView ? juce::Rectangle<float>(35.0f, 72.0f, 171.0f, 115.0f)
+                                   : juce::Rectangle<float>(49.0f, 84.0f, 150.0f, 122.0f);
         const auto xAt = [&plot](float db) { return plot.getX() + (db + 60.0f) * plot.getWidth() / 60.0f; };
         const auto yAt = [&plot](float db) { return plot.getBottom() - (db + 60.0f) * plot.getHeight() / 60.0f; };
         g.setColour(templateTheme::colour(palette, templateTheme::displayBackground));
@@ -6592,17 +6660,31 @@ void DynamisAudioProcessorEditor::paint(juce::Graphics& g)
                 g.drawLine(plot.getX(), y, plot.getRight(), y, 1.0f);
             }
             g.setColour(textInk);
-            g.drawText("1", 22, juce::roundToInt(yAmp(1.0f)) - 6, 24, 12, juce::Justification::centredRight);
-            g.drawText("0", 22, juce::roundToInt(yAmp(0.0f)) - 6, 24, 12, juce::Justification::centredRight);
-            g.drawText("-1", 22, juce::roundToInt(yAmp(-1.0f)) - 6, 24, 12, juce::Justification::centredRight);
+            g.drawText("1", 21, juce::roundToInt(yAmp(1.0f)) - 6, 11, 12, juce::Justification::centredRight);
+            g.drawText("0", 21, juce::roundToInt(yAmp(0.0f)) - 6, 11, 12, juce::Justification::centredRight);
+            g.drawText("-1", 21, juce::roundToInt(yAmp(-1.0f)) - 6, 11, 12, juce::Justification::centredRight);
             g.setColour(waveformInInk.withAlpha(0.7f));
-            g.drawText("IN", 49, 208, 29, 12, juce::Justification::centred);
+            g.drawText("IN", 35, 189, 33, 12, juce::Justification::centred);
             g.setColour(waveformOutInk);
-            g.drawText("OUT", 78, 208, 30, 12, juce::Justification::centred);
+            g.drawText("OUT", 68, 189, 33, 12, juce::Justification::centred);
             g.setColour(ceilingInk);
-            g.drawText("CEILING", 108, 208, 48, 12, juce::Justification::centred);
+            g.drawText("CEILING", 101, 189, 55, 12, juce::Justification::centred);
             g.setColour(textInk);
-            g.drawText("2.56 s", 156, 208, 43, 12, juce::Justification::centred);
+            g.drawText("2.56 s", 156, 189, 50, 12, juce::Justification::centred);
+        }
+        if (waveView)
+        {
+            const auto stats = processor.masteringSnapshot();
+            g.setFont(juce::FontOptions(9.0f));
+            g.setColour(graphActive ? textInk : textInk.withAlpha(0.4f));
+            const auto tpText = stats.truePeak > 0.0f ? juce::String(dynamis::toDb(stats.truePeak), 1) : juce::String("-inf");
+            const auto luText = stats.integrated > -99.0f ? juce::String(stats.integrated, 1) : juce::String("-inf");
+            // The wider left column accommodates the full nine-digit clip
+            // counter; the right column holds the shorter GR/LUFS readings.
+            g.drawText("TP " + tpText + " dBTP", 24, 201, 80, 13, juce::Justification::centredLeft, false);
+            g.drawText("GR " + juce::String(stats.reduction, 1) + " dB", 104, 201, 61, 13, juce::Justification::centredLeft, false);
+            g.drawText("CLIP " + juce::String(static_cast<juce::int64>(stats.clips)), 24, 214, 80, 13, juce::Justification::centredLeft, false);
+            g.drawText("I " + luText + " LUFS", 104, 214, 61, 13, juce::Justification::centredLeft, false);
         }
         // Equal-width meter columns: signal peaks rise from the bottom,
         // while the compressor gain reduction descends from zero at the top.
@@ -6860,10 +6942,15 @@ void DynamisAudioProcessorEditor::resized()
         placeDial(limiterDials[static_cast<size_t>(i)],
                   406 + limiterShiftX + (i < 2 ? i : i - 2) * dynamicsColumnPitch,
                   84 + (i < 2 ? 0 : dynamicsRowPitch), dynamicsDialWidth, dynamicsDialHeight);
+    placeDial(limiterDials[5], 406 + limiterShiftX + 2 * dynamicsColumnPitch, 84, dynamicsDialWidth, dynamicsDialHeight);
+    placeDial(limiterDials[6], 406 + limiterShiftX + 3 * dynamicsColumnPitch, 84, dynamicsDialWidth, dynamicsDialHeight);
+    placeDial(limiterDials[7], 406 + limiterShiftX + 3 * dynamicsColumnPitch, 84 + dynamicsRowPitch, dynamicsDialWidth, dynamicsDialHeight);
     placeAutomaticButton(limAutoButton, limiterDials[2]);
+    limMatchButton.setBounds(169, 203, 22, 22);
+    limStatsResetButton.setBounds(193, 203, 22, 22);
     // Radio options must run vertically. Use the established compact radio
     // geometry and align the heading with the visible left edge of each LED.
-    constexpr int lookX = 620 + limiterShiftX, osX = 718 + limiterShiftX;
+    constexpr int lookX = 696, osX = 760;
     const auto placeChoiceColumn = [](juce::Label& heading, auto& radios, int x, int width)
     {
         using namespace dca::compactRadio;
@@ -6883,8 +6970,8 @@ void DynamisAudioProcessorEditor::resized()
         juce::GlyphArrangement::getStringWidth(expKneeHeading.getFont(), expKneeHeading.getText()));
     const int kneeX = 406 + 5 * dynamicsColumnPitch - juce::roundToInt(kneeVisibleWidth * 0.5f) - dca::compactRadio::headingInset;
     placeChoiceColumn(expKneeHeading, expKneeRadios, kneeX, 824 - kneeX);
-    placeChoiceColumn(limLookaheadHeading, limLookaheadRadios, lookX, 78);
-    placeChoiceColumn(limOversamplingHeading, limOversamplingRadios, osX, 78);
+    placeChoiceColumn(limLookaheadHeading, limLookaheadRadios, lookX, 64);
+    placeChoiceColumn(limOversamplingHeading, limOversamplingRadios, osX, 64);
     limTruePeakButton.setBounds(osX + dca::compactRadio::headingInset, 198, 34, 18);
     mbSlopeBox.setBounds(27, 65, 62, 17);
     mbHighSlopeBox.setBounds(93, 65, 62, 17);
@@ -7040,10 +7127,12 @@ void DynamisAudioProcessorEditor::timerCallback()
         && ((fxView == FxView::compressor && compPowerButton.getToggleState())
             || (fxView == FxView::expander && expPowerButton.getToggleState()));
     const bool deltaAvailable = !presetBrowserOpen && isShowing() && bypassButton.getToggleState();
+    const bool matchAvailable = deltaAvailable && fxView == FxView::limiter && limPowerButton.getToggleState();
     auto requestedMonitor = processor.getSidechainAudition();
     const bool listening = requestedMonitor == dynamis::AuditionSource::compressor
         || requestedMonitor == dynamis::AuditionSource::expander;
-    if ((listening && !listenAvailable) || (requestedMonitor == dynamis::AuditionSource::delta && !deltaAvailable))
+    if ((listening && !listenAvailable) || (requestedMonitor == dynamis::AuditionSource::delta && !deltaAvailable)
+        || (requestedMonitor == dynamis::AuditionSource::match && !matchAvailable))
     {
         processor.setSidechainAudition(dynamis::AuditionSource::off);
         requestedMonitor = dynamis::AuditionSource::off;
@@ -7051,6 +7140,8 @@ void DynamisAudioProcessorEditor::timerCallback()
     sidechainListenButton.setEnabled(listenAvailable);
     sidechainListenButton.setToggleState(listenAvailable && (requestedMonitor == dynamis::AuditionSource::compressor
         || requestedMonitor == dynamis::AuditionSource::expander), juce::dontSendNotification);
+    limMatchButton.setEnabled(matchAvailable);
+    limMatchButton.setToggleState(matchAvailable && requestedMonitor == dynamis::AuditionSource::match, juce::dontSendNotification);
     deltaButton.setEnabled(deltaAvailable);
     deltaButton.setToggleState(deltaAvailable && requestedMonitor == dynamis::AuditionSource::delta, juce::dontSendNotification);
     for (size_t i = 0; i < expanderDials.size(); ++i)
@@ -7077,6 +7168,10 @@ void DynamisAudioProcessorEditor::timerCallback()
     for (auto& radio : limLookaheadRadios) dimControl(radio, limOn);
     for (auto& radio : limOversamplingRadios) dimControl(radio, limOn);
     dimControl(limTruePeakButton, limOn);
+    const auto* lookParameter = processor.parameters.getRawParameterValue("limLookahead");
+    const bool transientActive = limOn && lookParameter != nullptr && lookParameter->load(std::memory_order_relaxed) >= 0.5f;
+    dimControl(limiterDials[6]->slider, transientActive);
+    dimControl(limiterDials[6]->label, transientActive);
     dimDials(mbCrossDials, mbPowerButton.getToggleState());
     dimControl(mbSlopeBox, mbPowerButton.getToggleState());
     dimControl(mbHighSlopeBox, mbPowerButton.getToggleState());

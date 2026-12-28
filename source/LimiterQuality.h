@@ -246,16 +246,20 @@ public:
     int factor() const noexcept { return limiterOversamplingFactors[static_cast<std::size_t>(osChoice)]; }
     int mainLatency() const noexcept { return look + (osChoice > 0 ? 2 * LimiterFIR::radius : 0); }
     int latency() const noexcept { return ready ? mainLatency() + (truePeak ? tp.latency() : 0) : 0; }
-    void configure(float ceilingDb, float releaseMs, float holdMs) noexcept
+    void configure(float ceilingDb, float releaseMs, float holdMs, float kneeDb = 0.0f, float releaseShape = 0.0f, float transientShape = 0.0f) noexcept
     {
         ceiling = fromDb(ceilingDb);
-        limiter.configure(ceilingDb, releaseMs, sr * factor(), holdMs);
+        limiter.configure(ceilingDb, releaseMs, sr * factor(), holdMs, kneeDb, releaseShape);
+        transientTarget = std::clamp(transientShape, -1.0f, 1.0f);
+        transientCoefficient = timeCoefficient(10.0f, sr);
         tp.configure(sr, releaseMs);
     }
     Result process(Frame frame, bool active, float link, float automatic) noexcept
     {
         if (!ready) return { frame, frame.driven, { 1, 1 } };
         source.push(frame);
+        transient = transientTarget + transientCoefficient * (transient - transientTarget);
+        if (std::abs(transient - transientTarget) < 0.00001f) transient = transientTarget;
         LimiterStereo limited {}, gain { 1, 1 };
         const auto input = frame.driven;
         if (osChoice == 0)
@@ -264,7 +268,7 @@ public:
             else limiter.reset();
             LimiterStereo smoothGain {};
             for (std::size_t ch = 0; ch < 2; ++ch)
-                smoothGain[ch] = smoothing[ch].process(limiter.meterGain(ch));
+                smoothGain[ch] = smoothing[ch].process(limiter.meterGain(ch), transient);
             if (look > 0 && active)
                 limited = limiter.applyLookahead(source.at(look).driven, smoothGain, link);
             gain = { limiter.meterGain(0), limiter.meterGain(1) };
@@ -284,7 +288,7 @@ public:
                     highHistory.push(x);
                     LimiterStereo smoothGain {};
                     for (std::size_t ch = 0; ch < 2; ++ch)
-                        smoothGain[ch] = smoothing[ch].process(limiter.meterGain(ch));
+                        smoothGain[ch] = smoothing[ch].process(limiter.meterGain(ch), transient);
                     if (look > 0) high = limiter.applyLookahead(highHistory.at(look * f), smoothGain, link);
                     down.push(high);
                     for (std::size_t ch = 0; ch < 2; ++ch)
@@ -352,6 +356,7 @@ private:
     LimiterStereo meter { 1, 1 };
     double sr = 44100;
     float ceiling = 1;
+    float transient = 0.0f, transientTarget = 0.0f, transientCoefficient = 0.0f;
     int look = 0, osChoice = 0, transitionLeft = 0;
     bool truePeak = false, ready = false, wasActive = false, inactiveSeen = false;
 };

@@ -69,7 +69,7 @@ struct TargetInfo
     const char* displayName;
 };
 
-inline constexpr std::array<TargetInfo, 74> targets
+inline constexpr std::array<TargetInfo, 77> targets
 {{
     { "mix", "Dry / Wet" },
     { "output", "Output" },
@@ -144,7 +144,10 @@ inline constexpr std::array<TargetInfo, 74> targets
     { "mbLowMix", "Low Mix" },
     { "mbMidMix", "Mid Mix" },
     { "mbHighMix", "High Mix" },
-    { "expLink", "Exp Link" }
+    { "expLink", "Exp Link" },
+    { "limKnee", "Limit Knee" },
+    { "limReleaseShape", "Limit Rel Shape" },
+    { "limTransientShape", "Limit Tr Shape" }
 }};
 
 inline constexpr int mixTargetChoice = 1;
@@ -184,6 +187,9 @@ inline constexpr int expScHPTargetChoice = 69;
 inline constexpr int expScLPTargetChoice = 70;
 inline constexpr int multibandFirstMixTargetChoice = 71;
 inline constexpr int expLinkTargetChoice = 74;
+inline constexpr int limiterKneeTargetChoice = 75;
+inline constexpr int limiterReleaseShapeTargetChoice = 76;
+inline constexpr int limiterTransientShapeTargetChoice = 77;
 
 inline constexpr int bankControlChoice(int baseChoice, int bank) noexcept
 {

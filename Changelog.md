@@ -1,5 +1,25 @@
 # Dynamis — Changelog
 
+## v1.31.1 — 2026-12-28
+
+- Enlarge the LMTR waveform from 150 × 91 to 171 × 115 design pixels, using the former button row and spare left/bottom space without moving the meters or other panels.
+- Replace the MATCH and RESET captions with equal-sign and circular-arrow icons on 22 × 22 square buttons beside the two-row mastering statistics. Retain the full control names, tooltips, active state and existing audition/reset behaviour. Keep the original statistics font and allocate the wider column to TP and the clip counter.
+- No DSP, parameter, preset schema, knob travel or other FX layout changes.
+
+## v1.31.0 — 2026-12-28
+
+- Fix the Windows mastering-statistics build failure (C2589): use JUCE's macro-safe minimum helper instead of `std::min` after Windows.h.
+- Port Template v0.1.83 tolerant preset completion verbatim. Missing or blank parameter values restore immutable factory defaults; accept missing and older schema identifiers for valid Dynamis state. Unverified historical target catalogues default to unassigned choices; verified schema 1/2 indices remain intact. Save/Save As completes presets without rewriting them on load.
+- Port the Template shared bipolar centre-detent implementation, including COMP/MBC gain, LMTR shape controls, sequencer bipolar controls, OUT and all displayed bipolar MIX controls. Preserve fine movement, resets, automation, legal increments and continuous endpoint travel. No detents on unipolar knobs, and no new endpoint snapping.
+- Preserve the existing mastering controls, DSP, parameter IDs, layout, tooltips and schema 2. Windows VST3 build and host interaction verification remain required.
+
+## v1.30.11 — 2026-12-28
+
+- Add neutral-default LMTR KNEE (0–24 dB), REL SHAPE and TR SHAPE (−100–100%); smooth changes, preserve the sample guard and retain the existing release, hold, stereo link, OS and TP paths. TR SHAPE requires LOOK. Layout uses two four-column knob rows and vertical quality radios, with no window or knob size increase.
+- Add temporary, attenuation-only RMS MATCH audition of latency-aligned limiter input/output, mutually exclusive with Delta and LISTEN. Cancel on bypass, power off, leaving LMTR, preset/host restore, editor closure and offline render.
+- Add pre-audition maximum estimated 4× true peak, maximum GR, clipping interval count and approximate K-weighted gated integrated LUFS, with RESET; collect only in the visible enabled LMTR view. Use a 400 ms window, 100 ms hops and bounded energy histogram; not certified.
+- Append three sequencer targets without moving existing IDs; schema 2 accepts schema 1 with its original target range. New parameters support automation, MIDI Learn and sequencer modulation. Preserve the redesigned README. Standalone tests at 44.1–192 kHz; Windows build and host listening/visual checks remain required.
+
 ## v1.30.10 — 2026-12-26
 
 - Make the Delta button 26 × 26 design pixels to match the Theme button, retaining its centre and glyph size.
