@@ -6682,9 +6682,9 @@ void DynamisAudioProcessorEditor::paint(juce::Graphics& g)
             // The wider left column accommodates the full nine-digit clip
             // counter; the right column holds the shorter GR/LUFS readings.
             g.drawText("TP " + tpText + " dBTP", 24, 201, 80, 13, juce::Justification::centredLeft, false);
-            g.drawText("GR " + juce::String(stats.reduction, 1) + " dB", 104, 201, 61, 13, juce::Justification::centredLeft, false);
+            g.drawText("GR " + juce::String(stats.reduction, 1) + " dB", 100, 201, 60, 13, juce::Justification::centredLeft, false);
             g.drawText("CLIP " + juce::String(static_cast<juce::int64>(stats.clips)), 24, 214, 80, 13, juce::Justification::centredLeft, false);
-            g.drawText("I " + luText + " LUFS", 104, 214, 61, 13, juce::Justification::centredLeft, false);
+            g.drawText("I " + luText + " LUFS", 100, 214, 60, 13, juce::Justification::centredLeft, false);
         }
         // Equal-width meter columns: signal peaks rise from the bottom,
         // while the compressor gain reduction descends from zero at the top.
@@ -6946,8 +6946,8 @@ void DynamisAudioProcessorEditor::resized()
     placeDial(limiterDials[6], 406 + limiterShiftX + 3 * dynamicsColumnPitch, 84, dynamicsDialWidth, dynamicsDialHeight);
     placeDial(limiterDials[7], 406 + limiterShiftX + 3 * dynamicsColumnPitch, 84 + dynamicsRowPitch, dynamicsDialWidth, dynamicsDialHeight);
     placeAutomaticButton(limAutoButton, limiterDials[2]);
-    limMatchButton.setBounds(169, 203, 22, 22);
-    limStatsResetButton.setBounds(193, 203, 22, 22);
+    limMatchButton.setBounds(160, 203, 22, 22);
+    limStatsResetButton.setBounds(184, 203, 22, 22);
     // Radio options must run vertically. Use the established compact radio
     // geometry and align the heading with the visible left edge of each LED.
     constexpr int lookX = 696, osX = 760;

@@ -1,5 +1,9 @@
 # Dynamis — Changelog
 
+## v1.31.2 — 2026-12-28
+
+- Shift LMTR MATCH and RESET nine design pixels left so RESET aligns precisely with the waveform right edge. Shift GR and integrated LUFS four pixels left, retaining the TP/CLIP positions, original text font, button size and gap. No functional changes.
+
 ## v1.31.1 — 2026-12-28
 
 - Enlarge the LMTR waveform from 150 × 91 to 171 × 115 design pixels, using the former button row and spare left/bottom space without moving the meters or other panels.

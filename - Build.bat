@@ -25,7 +25,7 @@ set "BUNDLE_BINARY=%BUILD_DIR%\Dynamis_artefacts\Release\VST3\Dynamis.vst3\Conte
 set "FINAL_PLUGIN=%DIST_DIR%\Dynamis.vst3"
 
 echo.
-echo Dynamis 64-bit VST3 - v1.31.1 Build
+echo Dynamis 64-bit VST3 - v1.31.2 Build
 echo ======================================
 echo.
 
