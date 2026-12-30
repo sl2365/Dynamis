@@ -4351,6 +4351,14 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
         box.getProperties().set("midiLearnId", id);
         content.addAndMakeVisible(box);
     };
+    compModeBox.addItem("Both", 3);
+    compModeBox.addItem("Down", 1);
+    compModeBox.addItem("Up", 2);
+    setupSlope(compModeBox, "compMode", "Compressor Direction",
+        "Downward reduces loud peaks; Upward lifts quiet detail; Both combines them around the threshold.");
+    compModeBox.setScrollWheelEnabled(true);
+    compModeAttachment = std::make_unique<dca::SortedChoiceAttachment>(
+        *processor.parameters.getParameter("compMode"), compModeBox);
     mbSlopeBox.addItem("6 dB", 1);
     mbSlopeBox.addItem("12 dB", 2);
     mbSlopeBox.addItem("24 dB", 3);
@@ -4461,7 +4469,7 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
     mbPowerAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
         processor.parameters, "mbEnabled", mbPowerButton);
     setupButton(compRmsButton, "PEAK", "Compressor Detection", "Switch between peak and RMS detection.");
-    setupAutomaticButton(compAutoButton, "Automatic Makeup", "Automatic static makeup compensation; manual MAKEUP remains an offset.");
+    setupAutomaticButton(compAutoButton, "Automatic Makeup", "Automatic static makeup compensation in Down and Both modes; manual MAKEUP remains an offset. Up mode uses manual gain only.");
     setupAutomaticButton(compAutoReleaseButton, "Automatic Release",
         "Program-dependent release: shorter recovery after brief peaks, slower recovery under sustained compression. RELEASE sets the base time.");
     setupButton(compExternalButton, "EXT SC", "External Sidechain", "Use the host sidechain input for the compressor; internal detection if the bus is disabled.");
@@ -5009,7 +5017,7 @@ void DynamisAudioProcessorEditor::mouseEnter(const juce::MouseEvent& event)
                 juce::dontSendNotification);
             return;
         }
-    for (auto* box : { &mbSlopeBox, &mbHighSlopeBox })
+    for (auto* box : { &mbSlopeBox, &mbHighSlopeBox, &compModeBox })
         if (isWithin(event.eventComponent, *box))
         {
             information.setText(parameterHelp(box->getName(), box->getTooltip()), juce::dontSendNotification);
@@ -5398,6 +5406,7 @@ void DynamisAudioProcessorEditor::updatePresetBrowserVisibility()
     limMatchButton.setVisible(limPage);
     limStatsResetButton.setVisible(limPage);
     const bool compPage = !presetBrowserOpen && fxView == FxView::compressor;
+    compModeBox.setVisible(compPage);
     compRmsButton.setVisible(compPage);
     compAutoButton.setVisible(compPage);
     compAutoReleaseButton.setVisible(compPage);
@@ -6597,6 +6606,7 @@ void DynamisAudioProcessorEditor::paint(juce::Graphics& g)
                 const auto animated = processor.getSequencerAnimatedNormalised(id);
                 return p != nullptr ? p->convertFrom0to1(animated.value_or(p->getValue())) : 0.0f;
             };
+            const auto mode = static_cast<dynamis::BandMode>(juce::jlimit(0, 2, juce::roundToInt(param("compMode"))));
             const float threshold = param(expanderView ? "expThreshold" : "threshold");
             const float ratio = param(expanderView ? "expRatio" : "ratio");
             const float expRange = expanderView ? param("expRange") : 0.0f;
@@ -6621,9 +6631,10 @@ void DynamisAudioProcessorEditor::paint(juce::Graphics& g)
             for (int i = 0; i <= curveSteps; ++i)
             {
                 const float input = -60.0f + 60.0f * static_cast<float>(i) / static_cast<float>(curveSteps);
-                const float output = input - (expanderView
-                    ? dynamis::expansionReductionDb(input, threshold, ratio, expRange, noiseGate, knee)
-                    : dynamis::gainReductionDb(input, threshold, ratio, knee));
+                const float output = expanderView
+                    ? input - dynamis::expansionReductionDb(input, threshold, ratio, expRange, noiseGate, knee)
+                    : input + (mode == dynamis::BandMode::downward ? 0.0f : dynamis::upwardBoostDb(input, threshold, ratio, knee))
+                            - (mode == dynamis::BandMode::upward ? 0.0f : dynamis::gainReductionDb(input, threshold, ratio, knee));
                 const float x = xAt(input), y = yAt(juce::jlimit(-60.0f, 0.0f, output));
                 if (i == 0) curve.startNewSubPath(x, y); else curve.lineTo(x, y);
             }
@@ -6689,7 +6700,7 @@ void DynamisAudioProcessorEditor::paint(juce::Graphics& g)
         // Equal-width meter columns: signal peaks rise from the bottom,
         // while the compressor gain reduction descends from zero at the top.
         const auto drawMeter = [&g, &palette, textInk, gridInk](int column, const char* caption,
-                                      float leftReading, float rightReading, float leftHeld, float rightHeld, bool gainReduction)
+                                      float leftReading, float rightReading, float leftHeld, float rightHeld, bool gainReduction, bool magnitudeScale = false)
         {
             constexpr int columnWidth = 45;
             const int left = 217 + column * columnWidth;
@@ -6700,11 +6711,13 @@ void DynamisAudioProcessorEditor::paint(juce::Graphics& g)
                 const float reading = ch == 0 ? leftReading : rightReading;
                 const juce::Rectangle<float> meter(static_cast<float>(left + 3 + ch * 10), 84.0f, 8.0f, 122.0f);
                 const float db = gainReduction ? -reading : dynamis::toDb(reading);
-                const float fraction = gainReduction ? reading / static_cast<float>(rangeDb)
+                const float fraction = gainReduction ? std::abs(reading) / static_cast<float>(rangeDb)
                     : (db + static_cast<float>(rangeDb)) / static_cast<float>(rangeDb);
-                const float held = (ch == 0 ? leftHeld : rightHeld) / static_cast<float>(rangeDb);
+                const float signedHeld = ch == 0 ? leftHeld : rightHeld;
+                const float held = std::abs(signedHeld) / static_cast<float>(rangeDb);
                 paintDynamicsMeter(g, palette, meter, fraction, gainReduction,
-                                   false, !gainReduction && reading > 1.0f, true, held);
+                                   false, !gainReduction && reading > 1.0f, true, held,
+                                   gainReduction && reading < 0.0f, gainReduction && signedHeld < 0.0f);
                 const auto value = !gainReduction && reading <= 0.0f ? juce::String("-inf")
                     : juce::String(std::abs(db) < 0.05f ? 0.0f : db, 1);
                 g.setColour(textInk);
@@ -6717,7 +6730,7 @@ void DynamisAudioProcessorEditor::paint(juce::Graphics& g)
                 g.setColour(gridInk);
                 g.drawLine(static_cast<float>(left + 22), y, static_cast<float>(left + 25), y);
                 g.setColour(textInk);
-                g.drawText(juce::String(-tick), left + 26, juce::roundToInt(y) - 5, 19, 10,
+                g.drawText(juce::String(magnitudeScale ? tick : -tick), left + 26, juce::roundToInt(y) - 5, 19, 10,
                     juce::Justification::centredLeft);
             }
             g.setColour(textInk);
@@ -6733,8 +6746,12 @@ void DynamisAudioProcessorEditor::paint(juce::Graphics& g)
             : expanderView ? processor.expanderHeldDb(1) : processor.compressorHeldDb(1);
         drawMeter(0, "IN", processor.inputPeak(0), processor.inputPeak(1),
                   processor.inputHeldDb(0), processor.inputHeldDb(1), false);
-        drawMeter(1, "GR", graphActive ? reductionL : 0.0f, graphActive ? reductionR : 0.0f,
-                  graphActive ? heldL : 0.0f, graphActive ? heldR : 0.0f, true);
+        const bool compView = !waveView && !expanderView;
+        const int compDirection = compModeBox.getSelectedId();
+        const bool upwardMeter = compView && (compDirection == 2 || compDirection == 3);
+        const char* meterCaption = upwardMeter ? (compDirection == 2 ? "UP" : "GR/UP") : "GR";
+        drawMeter(1, meterCaption, graphActive ? reductionL : 0.0f, graphActive ? reductionR : 0.0f,
+                  graphActive ? heldL : 0.0f, graphActive ? heldR : 0.0f, true, upwardMeter);
         drawMeter(2, "OUT", processor.outputPeak(0), processor.outputPeak(1),
                   processor.outputHeldDb(0), processor.outputHeldDb(1), false);
 
@@ -6923,6 +6940,7 @@ void DynamisAudioProcessorEditor::resized()
     placeAutomaticButton(compAutoButton, compressorDials[5]);
     placeAutomaticButton(compAutoReleaseButton, compressorDials[4]);
     compExternalButton.setBounds(443, 65, 65, 17);
+    compModeBox.setBounds(514, 65, 65, 17);
     sidechainListenButton.setBounds(49, 65, 150, 16);
     // EXP shares COMP's exact knob grid; the sixth column is reserved for KNEE.
     for (int i = 0; i < static_cast<int>(expanderDials.size()); ++i)
@@ -7118,7 +7136,8 @@ void DynamisAudioProcessorEditor::timerCallback()
     dimDials(compAdvancedDials, compPowerButton.getToggleState());
     dimDials(compCharacterDials, compPowerButton.getToggleState());
     dimControl(compRmsButton, compPowerButton.getToggleState());
-    dimControl(compAutoButton, compPowerButton.getToggleState());
+    dimControl(compModeBox, compPowerButton.getToggleState());
+    dimControl(compAutoButton, compPowerButton.getToggleState() && compModeBox.getSelectedId() != 2);
     dimControl(compAutoReleaseButton, compPowerButton.getToggleState());
     dimControl(compExternalButton, compPowerButton.getToggleState());
     const auto detectionCaption = compRmsButton.getToggleState() ? "RMS" : "PEAK";

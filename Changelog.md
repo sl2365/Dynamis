@@ -1,5 +1,12 @@
 # Dynamis — Changelog
 
+## v1.31.3 — 2026-12-30
+
+- Integrate exact Template v0.1.85 selector response, target type/count cache and target assignment depth behaviour. Discrete targets use the shaped step magnitude before target depth in all polarities; continuous rotary modulation and Dynamis' current rotary-only catalogue remain unchanged.
+- Verify the existing preset completion and centre-detent headers are byte-identical to v0.1.85; retain continuous endpoint travel and existing factory defaults.
+- Add COMP mode choice (Both / Down / Up, alphabetically sorted with stable MBC-style choice IDs). Down remains default and preserves the established DSP; Up and Both share MBC's soft-knee lift, 24 dB cap and silence-floor protection through the existing full-band detector, with 10 ms direction ramps. Auto makeup is inactive in Up while manual gain remains available. Update transfer curve and signed boost/reduction peak-hold meters. Mode supports automation and MIDI Learn.
+- Existing schema 2 and sequencer target indices unchanged. New parameter appended; older presets load Down automatically and explicit save includes it. Standalone regression tests cover COMP modes and shared selector math; full Windows VST3 compilation and in-host checks remain required.
+
 ## v1.31.2 — 2026-12-28
 
 - Shift LMTR MATCH and RESET nine design pixels left so RESET aligns precisely with the waveform right edge. Shift GR and integrated LUFS four pixels left, retaining the TP/CLIP positions, original text font, button size and gap. No functional changes.

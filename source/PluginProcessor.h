@@ -90,7 +90,12 @@ public:
     float outputPeak(int channel) const noexcept { return displayedOutputPeak[static_cast<size_t>(channel)].load(std::memory_order_relaxed); }
     float inputHeldDb(int channel) const noexcept { return inputHolds[static_cast<size_t>(channel)].value(); }
     float outputHeldDb(int channel) const noexcept { return outputHolds[static_cast<size_t>(channel)].value(); }
-    float compressorHeldDb(int channel) const noexcept { return compressorHolds[static_cast<size_t>(channel)].value(); }
+    float compressorHeldDb(int channel) const noexcept
+    {
+        const auto ch = static_cast<size_t>(channel);
+        const float down = compressorHolds[ch].value(), up = compressorBoostHolds[ch].value();
+        return up > down ? -up : down;
+    }
     float limiterHeldDb(int channel) const noexcept { return limiterHolds[static_cast<size_t>(channel)].value(); }
     float expanderHeldDb(int ch) const noexcept { return expanderHolds[static_cast<size_t>(ch)].value(); }
     float multibandHeldDb(size_t band) const noexcept { return bandHolds[band].value(); }
@@ -191,6 +196,7 @@ private:
         std::atomic<float>* compRelease = nullptr;
         std::atomic<float>* makeup = nullptr;
         std::atomic<float>* compEnabled = nullptr;
+        std::atomic<float>* compMode = nullptr;
         std::atomic<float>* compRms = nullptr;
         std::atomic<float>* compExternal = nullptr;
         std::atomic<float>* compAuto = nullptr;
@@ -289,6 +295,7 @@ private:
     templatefx::sequencer::GateRouteEnvelopes sequencerGateEnvelopes;
     std::array<juce::RangedAudioParameter*, templatefx::sequencer::targets.size()>
         sequencerTargetParameters {};
+    std::array<int, templatefx::sequencer::targets.size()> sequencerSelectorChoiceCounts {};
     mutable std::array<std::atomic<float>, templatefx::sequencer::targets.size()>
         sequencerAnimatedNormalised {};
 
@@ -328,7 +335,7 @@ private:
     std::array<std::atomic<float>, 2> displayedLimiterReduction {};
     std::atomic<float> displayedLimiterCeiling { 1.0f };
     std::array<std::atomic<float>, 2> displayedInputPeak {}, displayedOutputPeak {};
-    std::array<dynamis::PeakHold, 2> inputHolds, outputHolds, compressorHolds, limiterHolds;
+    std::array<dynamis::PeakHold, 2> inputHolds, outputHolds, compressorHolds, compressorBoostHolds, limiterHolds;
     std::array<dynamis::PeakHold, dynamis::bandCount> bandHolds, bandBoostHolds;
     std::array<dynamis::PeakHold, 2> expanderHolds;
     void resetReductionHolds() noexcept;

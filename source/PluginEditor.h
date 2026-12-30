@@ -190,12 +190,12 @@ private:
     std::array<Dial*, 2> mbCrossDials {};
     std::array<SteppedComboBox, dynamis::bandCount> mbModeBoxes, mbLinkBoxes;
     std::array<std::unique_ptr<dca::SortedChoiceAttachment>, dynamis::bandCount> mbModeAttachments, mbLinkAttachments;
-    SteppedComboBox mbSlopeBox, mbHighSlopeBox;
+    SteppedComboBox mbSlopeBox, mbHighSlopeBox, compModeBox;
     std::array<dca::compactRadio::LedLabelToggle, dynamis::expanderKneeWidths.size()> expKneeRadios;
     std::array<dca::compactRadio::LedLabelToggle, dynamis::lookaheadTimesMs.size()> limLookaheadRadios;
     std::array<dca::compactRadio::LedLabelToggle, dynamis::limiterOversamplingFactors.size()> limOversamplingRadios;
     juce::Label expKneeHeading, limLookaheadHeading, limOversamplingHeading;
-    std::unique_ptr<dca::SortedChoiceAttachment> mbSlopeAttachment, mbHighSlopeAttachment;
+    std::unique_ptr<dca::SortedChoiceAttachment> mbSlopeAttachment, mbHighSlopeAttachment, compModeAttachment;
     std::unique_ptr<juce::ParameterAttachment> expKneeAttachment, limLookaheadAttachment, limOversamplingAttachment;
     std::array<dca::compactRadio::LedLabelToggle, dynamis::bandCount> mbBandPowerButtons;
     std::array<juce::ToggleButton, dynamis::bandCount> mbSoloButtons, mbRmsButtons, mbAutoReleaseButtons;

@@ -79,14 +79,15 @@ Live reordering fades to the common input and back (10 ms each way) while keepin
 
 ### Compressor (COMP)
 
-Reduces dynamic range above the threshold. Use it to control levels, add character or shape the impact of drums, vocals and instruments.
+Reduces dynamic range above or below the threshold, or both. Use it to control levels, lift quiet detail, add character or shape the impact of drums, vocals and instruments.
 
 #### Dynamics
 
 | Control | Function | Range | INIT |
 | --- | --- | --- | --- |
 | THRESH | Level at which compression begins | −60 to 0 dB | 0 dB |
-| RATIO | Compression ratio above threshold | 1:1–20:1 | 4:1 |
+| Direction | Selects which signals are compressed | Both / Downward / Upward | Downward |
+| RATIO | Compression ratio in the selected direction | 1:1–20:1 | 4:1 |
 | KNEE | Width of the soft transition into compression | 0–24 dB | 0 dB |
 | ATT | Gain-reduction attack time constant | 0.1–200 ms | 10 ms |
 | REL | Gain-reduction release time constant | 5–2000 ms | 100 ms |
@@ -108,7 +109,9 @@ Reduces dynamic range above the threshold. Use it to control levels, add charact
 | PUNCH | Transient-dependent relief of gain reduction | 0–100% | 0% |
 | BLEND | Compressor-only dry/wet mix | 0–100% | 100% |
 
-Automatic Makeup adds half the predicted static gain reduction at 0 dBFS, up to 18 dB. Combined automatic and manual makeup is capped at 24 dB. It does not measure programme loudness.
+Down reduces peaks above THR; Up lifts quiet signals below THR; Both combines both curves. Upward compression uses the same soft knee, 24 dB maximum lift and silence-floor protection as MBC (lift fades out between −80 and −100 dBFS). ATT reduces lift as levels rise; REL gradually restores it as levels fall. Direction changes ramp over 10 ms. Older presets default to Down.
+
+Automatic Makeup adds half the predicted static gain reduction at 0 dBFS, up to 18 dB, in Down and Both modes. Up uses manual gain only, retaining the stored automatic setting for when Down/Both is selected. Combined automatic and manual makeup is capped at 24 dB. It does not measure programme loudness.
 
 Automatic Release varies recovery from approximately 0.35 to 3 times REL: short peaks recover faster, while sustained reduction recovers more slowly. ATT is unchanged. Automatic Makeup and Release operate independently, and switching release mode is smoothed without resetting gain reduction.
 
@@ -116,7 +119,7 @@ LINK at 100% uses the stronger detector channel for both channels; 0% allows ind
 
 **Try:** Start with THRESH at −24 dB and adjust RATIO, ATT and REL. Compensate with GAIN. For aggressive parallel compression, use a low threshold, high ratio and fast attack, then reduce BLEND. Increase PUNCH to retain rising transients or DRIVE for harmonic colour.
 
-SC HP, SC LP, LINK, DRIVE, PUNCH and BLEND support automation, MIDI Learn and sequencer modulation. PEAK/RMS, both A buttons and EXT SC support automation and MIDI Learn. See [Sidechain and monitoring](#sidechain-and-monitoring) for external-key routing and LISTEN.
+SC HP, SC LP, LINK, DRIVE, PUNCH and BLEND support automation, MIDI Learn and sequencer modulation. Direction, PEAK/RMS, both A buttons and EXT SC support automation and MIDI Learn. See [Sidechain and monitoring](#sidechain-and-monitoring) for external-key routing and LISTEN.
 
 ### Multiband compressor (MBC)
 
@@ -345,7 +348,7 @@ Each effect page has a dedicated display. Disabled effect plots and reduction mo
 | Meter | Reading |
 | --- | --- |
 | IN | Separate L/R sample peaks at the plugin input. |
-| GR | Selected COMP, EXP or LMTR gain-reduction envelope, descending from 0 dB. COMP measures detector reduction before PUNCH, DRIVE and BLEND; EXP uses a 36 dB scale, with deeper values possible in the readout. LMTR shows actual applied reduction, including TP. |
+| GR / UP | Selected COMP, EXP or LMTR gain-adjustment envelope, descending from 0 dB. COMP shows signed boost/reduction before PUNCH, DRIVE and BLEND, with separate peak holds; EXP uses a 36 dB scale, with deeper values possible in the readout. LMTR shows actual applied reduction, including TP. |
 | OUT | Separate L/R sample peaks at the final output. |
 | MBC band meter | Effective automatic adjustment after band MIX, excluding makeup: UP indicates boost and GR reduction. The larger absolute channel adjustment is displayed. |
 
@@ -368,14 +371,16 @@ Default/INIT is created if absent and is never automatically overwritten. Older 
 
 ### Sequencers and Gate
 
-Click SEQ to open the shared Template v0.1.81 modulation panel.
+Click SEQ to open the shared Template modulation panel (v0.1.85 target engine).
 
 | Feature | Operation |
 | --- | --- |
 | Three sequencers | Independent on/off LEDs, 32 steps and 16 target slots per bank. |
-| Targets | Drag parameter headings into a slot; moving targets between banks retains depth and phase. |
+| Targets | Drag parameter headings into a slot; new assignments start at 100% target depth, and moving targets between banks retains depth and phase. |
 | Sequencer controls | Timing, direction, polarities, depth, offset, attack/release and waveform or user sequence. ONCE can be triggered by host MIDI notes. |
 | Independent Gate | Uses bank 1 timing with Input / Effect / Output / Off routing, Short/Long lengths and separate GT ATT/REL smoothing. |
+
+The shared target engine uses mirrored step magnitude for eligible switch and radio choices, resolving the visible shaped step before target depth. Dynamis currently exposes rotary sequencer targets only; compression direction selectors support automation and MIDI Learn rather than sequencer assignment. Continuous knob modulation is unchanged.
 
 The master SEQ LED does not disable the Gate. The audio-triggered EXP noise gate is a separate effect.
 
@@ -445,7 +450,7 @@ If the build fails, check or send `Results.log`.
 | --- | --- |
 | Basic operation | Build and scan; confirm transparent INIT at ordinary levels, internal bypass and independent FX power. |
 | Routing | Test all six EXP/COMP/MBC orders, drag/drop while playing, invalid drops and preset recall. LMTR must remain last. |
-| COMP | Check audible compression, manual and automatic makeup/release independently, Peak/RMS, linking, saturation, transient relief and local BLEND. |
+| COMP | Check all three directions, signed metering, manual and automatic makeup/release independently, Peak/RMS, linking, saturation, transient relief and local BLEND. |
 | MBC | Check all crossover-slope combinations, LOW/MID/HIGH separation, all compression directions, independent Peak/RMS, link and MIX, band power and solo override, and signed gain meters. |
 | LMTR | Verify ceiling, waveform, LINK, HOLD, automatic release, all LOOK/OS choices and TP. Check reported latency/PDC, dry/bypass alignment and offline render timing. Compare true peaks with an independent meter. |
 | EXP | Verify expansion and gate threshold, knee, hysteresis, hold, opening/closing timing, Peak/RMS, automatic release, linking and independent stereo GR holds. |
@@ -463,6 +468,8 @@ The source includes independent test suites:
 | --- | --- |
 | `tests/CompressorTests.cpp` | Compressor and expander detector/envelope behaviour, transfer curves, character, sidechain monitoring, knob mapping, limiter timing and ceiling, multiband unity reconstruction, crossover combinations, compression directions, band linking/blending, solo and peak holds. |
 | `tests/LimiterQualityTests.cpp` | Native/LOOK regression, OS/TP combinations, latency and bypass taps, DC/impulse response, ceiling bounds, independent 16-phase peak reconstruction, power wake-up and live quality switching. |
+| `tests/CompressorDirectionTests.cpp` | Full-band direction, linked/independent/mono response, adaptive release, mode ramps and silence protection. |
+| `tests/SequencerSelectorTests.cpp` | Shared selector thresholds, shaped steps, all polarities, target depth and continuous response (requires JUCE headers). |
 | `tests/MasteringTests.cpp` | Soft knee, recovery and anticipation shapes, quality ceiling bounds, MATCH attenuation/fades, estimated peaks, loudness reference, clipping and reset. |
 | `tests/RoutingTests.cpp` | All six processing orders, slot swaps and invalid drops, interrupted/reversed transitions, Delta polarity, nulling, fades, cap/reset and limiter alignment across LOOK/OS/TP combinations. |
 

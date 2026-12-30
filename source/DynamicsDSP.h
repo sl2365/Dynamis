@@ -486,16 +486,30 @@ private:
     float fastCoefficient = 0.0f, slowCoefficient = 0.0f;
 };
 
+// Independent compression direction. Upward compression is the reflected
+// soft-knee curve: quieter signals are lifted towards the threshold.
+enum class BandMode { downward = 0, upward = 1, both = 2 };
+inline float upwardBoostDb(float inputDb, float threshold, float ratio, float knee) noexcept
+{
+    // Bound maximum lift and fade the target to unity at very low levels.
+    // This avoids attempting to raise numerical silence or the noise floor.
+    const float fade = std::clamp((inputDb + 100.0f) / 20.0f, 0.0f, 1.0f);
+    return fade * std::min(24.0f, gainReductionDb(-inputDb, -threshold, ratio, knee));
+}
 class AdvancedCompressor
 {
 public:
     using Stereo = std::array<float, 2>;
     void reset() noexcept
     {
-        detector.reset(); power = {}; reduction = {}; activity = {}; initialised = false;
+        detector.reset(); power = {}; reduction = {}; activity = {};
+        boost = {}; adjustment = {};
+        for (auto& programme : upwardProgramme) programme.reset();
+        initialised = false;
     }
     void configure(float t, float r, float k, float a, float rel, bool rmsMode,
-                   float linkPercent, float hpHz, float lpHz, double sr, bool autoRelease = false) noexcept
+                   float linkPercent, float hpHz, float lpHz, double sr, bool autoRelease = false,
+                   BandMode mode = BandMode::downward) noexcept
     {
         threshold = t; ratio = r; knee = k;
         attack = timeCoefficient(a, sr); release = timeCoefficient(rel, sr);
@@ -509,9 +523,14 @@ public:
         adaptiveTarget = autoRelease ? 1.0f : 0.0f;
         rmsTarget = rmsMode ? 1.0f : 0.0f;
         linkTarget = std::clamp(linkPercent * 0.01f, 0.0f, 1.0f);
+        downTarget = mode == BandMode::upward ? 0.0f : 1.0f;
+        upTarget = mode == BandMode::downward ? 0.0f : 1.0f;
+        modeStep = static_cast<float>(1.0 / std::max(1.0, sr * 0.01));
+        for (auto& programme : upwardProgramme) programme.configure(rel, sr);
         if (!initialised)
         {
-            rmsMix = rmsTarget; link = linkTarget; adaptiveMix = adaptiveTarget; initialised = true;
+            rmsMix = rmsTarget; link = linkTarget; adaptiveMix = adaptiveTarget;
+            downMix = downTarget; upMix = upTarget; initialised = true;
         }
         detector.configure(hpHz, lpHz, sr);
     }
@@ -540,7 +559,7 @@ public:
             if (reduction[0] < 0.00001f) reduction[0] = 0.0f;
             reduction[1] = reduction[0];
             const float sharedGain = reduction[0] > 0.0f ? fromDb(-reduction[0]) : 1.0f;
-            return { sharedGain, sharedGain };
+            return applyDirection({ sharedGain, sharedGain }, level, mono);
         }
         // During the tail of a link transition the two gain envelopes may
         // still differ. Share their programme history as soon as full
@@ -556,11 +575,51 @@ public:
             if (reduction[ch] < 0.00001f) { reduction[ch] = 0.0f; gains[ch] = 1.0f; }
             else gains[ch] = fromDb(-reduction[ch]);
         }
-        return gains;
+        return applyDirection(gains, level, mono);
     }
-    float reductionDb(std::size_t ch) const noexcept { return reduction[ch]; }
+    float reductionDb(std::size_t ch) const noexcept { return std::max(0.0f, -adjustment[ch]); }
+    float adjustmentDb(std::size_t ch) const noexcept { return adjustment[ch]; }
     Stereo filteredKey() const noexcept { return detector.filteredKey(); }
 private:
+    Stereo applyDirection(Stereo downwardGains, const Stereo& level, bool mono) noexcept
+    {
+        downMix += std::clamp(downTarget - downMix, -modeStep, modeStep);
+        upMix += std::clamp(upTarget - upMix, -modeStep, modeStep);
+        if (upMix <= 0.0f && upTarget <= 0.0f)
+        {
+            boost = {};
+            for (auto& programme : upwardProgramme) programme.reset();
+            if (downMix >= 1.0f)
+            {
+                adjustment = { -reduction[0], -reduction[1] };
+                return downwardGains; // Preserve the exact established Down path.
+            }
+        }
+        else
+        {
+            const float shared = upwardBoostDb(toDb(std::max(level[0], level[1])), threshold, ratio, knee);
+            for (std::size_t ch = 0; ch < boost.size(); ++ch)
+            {
+                const float own = link < 1.0f && !mono
+                    ? upwardBoostDb(toDb(level[ch]), threshold, ratio, knee) : shared;
+                const float target = link >= 1.0f || mono ? shared : own + link * (shared - own);
+                auto& programme = upwardProgramme[ch];
+                programme.advance(target);
+                // Same timing direction as MBC: attack removes lift as the
+                // signal rises; release brings up quiet detail gradually.
+                const float coefficient = target < boost[ch] ? attack : programme.coefficient(release, adaptiveMix);
+                boost[ch] = target + coefficient * (boost[ch] - target);
+                if (boost[ch] < 0.00001f) boost[ch] = 0.0f;
+            }
+        }
+        Stereo gains {};
+        for (std::size_t ch = 0; ch < gains.size(); ++ch)
+        {
+            adjustment[ch] = upMix * boost[ch] - downMix * reduction[ch];
+            gains[ch] = adjustment[ch] == 0.0f ? 1.0f : fromDb(adjustment[ch]);
+        }
+        return gains;
+    }
     float smoothTo(float current, float target) const noexcept
     {
         const float next = target + controlSmooth * (current - target);
@@ -588,7 +647,9 @@ private:
         return target + coefficient * (previous - target);
     }
     DetectorFilter detector;
-    Stereo power {}, reduction {}, activity {};
+    Stereo power {}, reduction {}, activity {}, boost {}, adjustment {};
+    std::array<ProgrammeRelease, 2> upwardProgramme {};
+    float downMix = 1.0f, downTarget = 1.0f, upMix = 0.0f, upTarget = 0.0f, modeStep = 1.0f;
     float threshold = 0.0f, ratio = 4.0f, knee = 0.0f, kneeStart = 1.0f;
     float attack = 0.0f, release = 0.0f, rmsCoeff = 0.0f, controlSmooth = 0.0f;
     float link = 1.0f, linkTarget = 1.0f, rmsMix = 0.0f, rmsTarget = 0.0f;
@@ -723,16 +784,6 @@ private:
     float step = 1.0f;
 };
 
-// Independent direction per band. Upward compression is the reflected
-// soft-knee curve: quieter signals are lifted towards the threshold.
-enum class BandMode { downward = 0, upward = 1, both = 2 };
-inline float upwardBoostDb(float inputDb, float threshold, float ratio, float knee) noexcept
-{
-    // Bound maximum lift and fade the target to unity at very low levels.
-    // This avoids attempting to raise numerical silence or the noise floor.
-    const float fade = std::clamp((inputDb + 100.0f) / 20.0f, 0.0f, 1.0f);
-    return fade * std::min(24.0f, gainReductionDb(-inputDb, -threshold, ratio, knee));
-}
 class BandDynamics
 {
 public:

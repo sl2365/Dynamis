@@ -945,6 +945,9 @@ DynamisAudioProcessor::createParameterLayout()
             juce::String(id) == "limReleaseShape" ? "Limiter Release Shape" : "Limiter Transient Shape",
             juce::NormalisableRange<float>(-100.0f, 100.0f, 0.1f), 0.0f,
             juce::AudioParameterFloatAttributes().withLabel("%")));
+    // Append the new choice; existing host parameter order/IDs are untouched.
+    layout.push_back(std::make_unique<APC>(juce::ParameterID("compMode", 1), "Compressor Direction",
+        juce::StringArray { "Downward", "Upward", "Both" }, 0));
     return { layout.begin(), layout.end() };
 }
 
@@ -963,6 +966,7 @@ void DynamisAudioProcessor::bindParameterPointers()
     raw.compRelease = bind("compRelease");
     raw.makeup = bind("makeup");
     raw.compEnabled = bind("compEnabled");
+    raw.compMode = bind("compMode");
     raw.compRms = bind("compRms");
     raw.compExternal = bind("compExternal");
     raw.compAuto = bind("compAuto");
@@ -1060,8 +1064,31 @@ void DynamisAudioProcessor::bindParameterPointers()
     for (int step = 0; step < templatefx::sequencer::stepCount; ++step)
         raw.sequencerGateSteps[static_cast<size_t>(step)] = bind(templatefx::sequencer::gateStepParameterId(step));
     for (size_t target = 0; target < templatefx::sequencer::targets.size(); ++target)
-        sequencerTargetParameters[target] = parameters.getParameter(
-            templatefx::sequencer::targets[target].parameterId);
+    {
+        const auto& info = templatefx::sequencer::targets[target];
+        auto* parameter = parameters.getParameter(info.parameterId);
+        sequencerTargetParameters[target] = parameter;
+        using Response = templatefx::sequencer::TargetResponse;
+        const bool mirrored = info.response == Response::mirrored ||
+            (info.response == Response::automatic &&
+                (dynamic_cast<juce::AudioParameterBool*>(parameter) != nullptr ||
+                 dynamic_cast<juce::AudioParameterChoice*>(parameter) != nullptr));
+        // Cache the legal number of states once, outside the audio callback.
+        // Explicit float-backed radio selectors have a linear integer range.
+        if (mirrored && parameter != nullptr)
+        {
+            if (dynamic_cast<juce::AudioParameterBool*>(parameter) != nullptr)
+                sequencerSelectorChoiceCounts[target] = 2;
+            else if (dynamic_cast<juce::AudioParameterChoice*>(parameter) != nullptr)
+                sequencerSelectorChoiceCounts[target] = parameter->getNumSteps();
+            else
+            {
+                const auto& range = parameter->getNormalisableRange();
+                sequencerSelectorChoiceCounts[target] = range.interval > 0.0f
+                    ? juce::jmax(1, juce::roundToInt((range.end-range.start)/range.interval)+1) : 0;
+            }
+        }
+    }
 }
 
 float DynamisAudioProcessor::load(const std::atomic<float>* value) noexcept
@@ -1165,6 +1192,9 @@ bool DynamisAudioProcessor::commitSequencerTargetDrop(int choice, int bank, dca:
         }
         else
         {
+            // A newly assigned target starts at full depth; only a Move
+            // carries the previous target's customised depth and phase.
+            setSequencerTargetValue(targetDepthParameterId(slot, bank), 1.0f);
             setSequencerTargetValue(targetPhaseParameterId(slot, bank), 0.0f);
             setSequencerTargetValue(targetEnabledParameterId(slot, bank), 1.0f);
         }
@@ -1221,9 +1251,11 @@ float DynamisAudioProcessor::applySequencerFrames(int targetChoice, float baseVa
     auto& animated = sequencerAnimatedNormalised[static_cast<size_t>(targetChoice - 1)];
     if (!assigned) { animated.store(-1.0f, std::memory_order_relaxed); return baseValue; }
     const float base = juce::jlimit(0.0f, 1.0f, parameter->convertTo0to1(baseValue));
-    const float value = templatefx::sequencer::combineModulation(base, frames, targetChoice);
-    animated.store(value, std::memory_order_relaxed);
-    return parameter->convertFrom0to1(value);
+    const int selectorChoiceCount = sequencerSelectorChoiceCounts[static_cast<size_t>(targetChoice - 1)];
+    const float value = templatefx::sequencer::combineModulation(base, frames, targetChoice, selectorChoiceCount);
+    const float actual = parameter->convertFrom0to1(value);
+    animated.store(selectorChoiceCount > 0 ? parameter->convertTo0to1(actual) : value, std::memory_order_relaxed);
+    return actual;
 }
 std::optional<float> DynamisAudioProcessor::getSequencerAnimatedNormalised(const juce::String& parameterId) const noexcept
 {
@@ -1306,7 +1338,7 @@ void DynamisAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
     resetSmoother(outputGainValue,
         juce::Decibels::decibelsToGain(load(raw.output)));
     resetSmoother(bypassValue, load(raw.bypass) >= 0.5f ? 1.0f : 0.0f);
-    const float automaticDb = load(raw.compAuto) >= 0.5f
+    const float automaticDb = load(raw.compAuto) >= 0.5f && juce::roundToInt(load(raw.compMode)) != 1
         ? dynamis::automaticMakeupDb(load(raw.threshold), load(raw.ratio), load(raw.knee)) : 0.0f;
     resetSmoother(makeupGain, dynamis::fromDb(juce::jmin(24.0f, load(raw.makeup) + automaticDb)));
     resetSmoother(sidechainBlend, load(raw.compExternal) >= 0.5f && externalSidechainAvailable() ? 1.0f : 0.0f);
@@ -1374,6 +1406,7 @@ void DynamisAudioProcessor::resetReductionHolds() noexcept
 {
     for (auto& marker : expanderHolds) marker.reset();
     for (auto& marker : compressorHolds) marker.reset();
+    for (auto& marker : compressorBoostHolds) marker.reset();
     for (auto& marker : limiterHolds) marker.reset();
     for (auto& marker : bandHolds) marker.reset();
     for (auto& marker : bandBoostHolds) marker.reset();
@@ -1729,6 +1762,7 @@ void DynamisAudioProcessor::processBlock(
     const float compThreshold = sequenced(thresholdTargetChoice, raw.threshold);
     const float compRatio = sequenced(ratioTargetChoice, raw.ratio);
     const float compKnee = sequenced(kneeTargetChoice, raw.knee);
+    const auto compMode = static_cast<dynamis::BandMode>(juce::jlimit(0, 2, juce::roundToInt(load(raw.compMode))));
     if (compressorBlend.getCurrentValue() > 0.0f || compressorBlend.getTargetValue() > 0.0f)
     {
         compAwake = true;
@@ -1737,7 +1771,7 @@ void DynamisAudioProcessor::processBlock(
             sequenced(compReleaseTargetChoice, raw.compRelease),
             load(raw.compRms) >= 0.5f, sequenced(compLinkTargetChoice, raw.compLink),
             sequenced(compScHPTargetChoice, raw.compScHP), sequenced(compScLPTargetChoice, raw.compScLP), currentSampleRate,
-            load(raw.compAutoRelease) >= 0.5f);
+            load(raw.compAutoRelease) >= 0.5f, compMode);
     }
     else if (compAwake)
     {
@@ -1745,7 +1779,7 @@ void DynamisAudioProcessor::processBlock(
         compressorCharacter.reset();
         compAwake = false;
     }
-    const float automaticDb = load(raw.compAuto) >= 0.5f
+    const float automaticDb = load(raw.compAuto) >= 0.5f && compMode != dynamis::BandMode::upward
         ? dynamis::automaticMakeupDb(compThreshold, compRatio, compKnee) : 0.0f;
     makeupGain.setTargetValue(dynamis::fromDb(juce::jmin(24.0f, sequenced(makeupTargetChoice, raw.makeup) + automaticDb)));
     characterDrive.setTargetValue(sequenced(compDriveTargetChoice, raw.compDrive));
@@ -1830,7 +1864,7 @@ void DynamisAudioProcessor::processBlock(
             raw.sequencerGateRelease)), currentSampleRate) : 0.0f;
     int gateActiveStep = -1;
     StereoPeak peakExpReduction {};
-    StereoPeak peakCompReduction {}, minimumLimiterGain { 1.0f, 1.0f };
+    StereoPeak peakCompReduction {}, peakCompBoost {}, minimumLimiterGain { 1.0f, 1.0f };
     std::array<float, dynamis::bandCount> peakBandReduction {}, peakBandBoost {};
 
     auto* left = main.getWritePointer(0);
@@ -1992,7 +2026,12 @@ void DynamisAudioProcessor::processBlock(
             {
                 const size_t detectorChannel = activeChannels == 1 ? 0 : ch;
                 if (expMix > 0.0f) peakExpReduction[ch] = juce::jmax(peakExpReduction[ch], expander.reductionDb(detectorChannel));
-                if (compMix > 0.0f) peakCompReduction[ch] = juce::jmax(peakCompReduction[ch], compressor.reductionDb(detectorChannel));
+                if (compMix > 0.0f)
+                {
+                    const float adjustment = compressor.adjustmentDb(detectorChannel);
+                    peakCompReduction[ch] = juce::jmax(peakCompReduction[ch], -adjustment);
+                    peakCompBoost[ch] = juce::jmax(peakCompBoost[ch], adjustment);
+                }
                 if (limMix > 0.0f) minimumLimiterGain[ch] = juce::jmin(minimumLimiterGain[ch], limiter.meterGain(detectorChannel));
             }
             if (mbMix > 0.0f)
@@ -2045,7 +2084,7 @@ void DynamisAudioProcessor::processBlock(
             ? 0.0f : expander.reductionDb(activeChannels == 1 ? 0 : ch), std::memory_order_relaxed);
     for (size_t ch = 0; ch < displayedReduction.size(); ++ch)
         displayedReduction[ch].store(bypassValue.getCurrentValue() >= 0.999f || compressorBlend.getCurrentValue() <= 0.0f
-            ? 0.0f : compressor.reductionDb(activeChannels == 1 ? 0 : ch), std::memory_order_relaxed);
+            ? 0.0f : -compressor.adjustmentDb(activeChannels == 1 ? 0 : ch), std::memory_order_relaxed);
     for (size_t ch = 0; ch < displayedLimiterReduction.size(); ++ch)
         displayedLimiterReduction[ch].store(bypassValue.getCurrentValue() >= 0.999f || limiterBlend.getCurrentValue() <= 0.0f
             ? 0.0f : limiter.reductionDb(activeChannels == 1 ? 0 : ch), std::memory_order_relaxed);
@@ -2063,6 +2102,7 @@ void DynamisAudioProcessor::processBlock(
     {
         updateHold(expanderHolds[ch], peakExpReduction[ch], meteringActive && expanderBlend.getCurrentValue() > 0.0f);
         updateHold(compressorHolds[ch], peakCompReduction[ch], meteringActive && compressorBlend.getCurrentValue() > 0.0f);
+        updateHold(compressorBoostHolds[ch], peakCompBoost[ch], meteringActive && compressorBlend.getCurrentValue() > 0.0f);
         updateHold(limiterHolds[ch], -dynamis::toDb(minimumLimiterGain[ch]), meteringActive && limiterBlend.getCurrentValue() > 0.0f);
     }
     for (size_t band = 0; band < dynamis::bandCount; ++band)
