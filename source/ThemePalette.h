@@ -19,7 +19,7 @@ enum Role : std::size_t { background, panel, inset, border, text, value, track, 
     effectTop, effectBottom, sequencer1, sequencer2, sequencer3, fxPower, meterSignal, meterWarning, meterClip, meterReduction,
     displayBackground, displayGrid, displayText, compressorCurve, compressorThreshold,
     expanderCurve, expanderThreshold, limiterInputWave, limiterOutputWave, limiterCeiling,
-    crossoverLow, crossoverMid, crossoverHigh, crossoverLine, meterBackground, meterHoldHighlight, displayPanelBackground, displayPanelOutline, count };
+    crossoverLow, crossoverMid, crossoverHigh, crossoverLine, meterBackground, meterHoldHighlight, displayPanelBackground, displayPanelOutline, envelopeInput, envelopeTrace, count };
 struct RoleInfo { const char* key; const char* title; std::uint32_t factory; };
 inline const std::array<RoleInfo, count> roles {{
     {"background", "Window background", 0xff1b2026},
@@ -85,7 +85,9 @@ inline const std::array<RoleInfo, count> roles {{
     {"meterBackground", "Meter background / unlit LEDs", 0xff10151a},
     {"meterHoldHighlight", "Meter peak-hold highlight", 0xffffcece},
     {"displayPanelBackground", "Display panel background", 0xff171b20},
-    {"displayPanelOutline", "Display panel outline", 0xff343940}
+    {"displayPanelOutline", "Display panel outline", 0xff343940},
+    {"envelopeInput", "Envelope detector input", 0xff929ba8},
+    {"envelopeTrace", "Envelope follower / targets", 0xffb5d887}
 }};
 struct Palette
 {

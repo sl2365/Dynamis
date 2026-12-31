@@ -1,5 +1,20 @@
 # Dynamis — Changelog
 
+## v1.31.5 — 2026-12-31
+
+- Port Template v0.1.91 sequencer, true-zero Gate timing, ENV follower, Direction Mode and unclipped LED halo implementation. Preserve Dynamis controls and tuned existing rotary travel, with the shared smooth GUI mapping for new ENV/skewed rotaries.
+- Add draggable and animated global Power, COMP, MBC, EXP, LMTR and MBC band Power targets. Inverted stored Bypass meanings remain unchanged; the sequencer evaluates power magnitude before target depth.
+- ENV uses the existing optional sidechain, 16 independent destinations, detector graph, bipolar depth, SENS/ATT/REL/HP/LP controls, power and INT/EXT. Add theme roles and instance-only lower-panel recall.
+- Five Direction Modes: Normal, Played, Step, Env Played, Env Step. Legacy Played choice is migrated while retaining its original automation index. MIDI chords advance once; ENV uses shared threshold/hysteresis and previous-block edge summary.
+- SQ ATT/REL at zero or Step modes bypass generic target ramps; GT ATT/REL independently support 0–100 ms in 0.1 ms increments, default 2 ms. Intrinsic dynamics/limiter transitions remain intact.
+- Schema 3 retains verified schema 1 (74) and 2 (77) target choices; appends 16 new choices without moving existing assignments. Tolerant preset defaults and centre detents retained.
+- Standalone regression and Template 0.1.91 integration tests pass; Windows VST3 build and host/GUI verification remain required.
+
+## v1.31.4 — 2026-12-30
+
+- Use Template v0.1.86's exact circular Start/End Link icon, with the separate centre stroke visible when linked, matching circular hit area, themed states and MIDI Learn outline. Preserve the existing 18 × 18 position, tooltip and linkage functionality.
+- Audit LED and radio halo geometry: the 3 px glow expansion fits the existing design-space component bounds, including the compact Gate radio rows. No unrelated LED changes or DSP changes.
+
 ## v1.31.3 — 2026-12-30
 
 - Integrate exact Template v0.1.85 selector response, target type/count cache and target assignment depth behaviour. Discrete targets use the shaped step magnitude before target depth in all polarities; continuous rotary modulation and Dynamis' current rotary-only catalogue remain unchanged.

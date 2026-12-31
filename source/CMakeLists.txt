@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Dynamis VERSION 1.31.3 LANGUAGES C CXX)
+project(Dynamis VERSION 1.31.5 LANGUAGES C CXX)
 
 set(JUCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../../_Tools/JUCE/_9.0.4")
 if(NOT EXISTS "${JUCE_DIR}/CMakeLists.txt")
@@ -39,7 +39,7 @@ target_sources(Dynamis PRIVATE
     PluginProcessor.cpp PluginProcessor.h PresetStateCompatibility.h DynamicsDSP.h LimiterQuality.h MasteringMonitor.h
     PluginEditor.cpp PluginEditor.h CentreDetent.h CentreDetentedSlider.h MidiLearnIcon.h InterfaceStateLogic.h SharedHeaderLayout.h
     ThemePalette.h SharedThemeStore.h ThemeBackdrop.h ComponentThemeEditor.h
-    TemplateSequencer.h)
+    TemplateSequencer.h SequencerTrigger.h TemplateEnvelope.h SmoothKnobTravel.h)
 target_compile_features(Dynamis PRIVATE cxx_std_17)
 target_compile_definitions(Dynamis PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
 target_link_libraries(Dynamis PRIVATE juce::juce_audio_utils DynamisResources

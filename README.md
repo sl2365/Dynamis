@@ -371,16 +371,20 @@ Default/INIT is created if absent and is never automatically overwritten. Older 
 
 ### Sequencers and Gate
 
-Click SEQ to open the shared Template modulation panel (v0.1.85 target engine).
+Click SEQ to open the shared Template v0.1.91 modulation panel.
 
 | Feature | Operation |
 | --- | --- |
 | Three sequencers | Independent on/off LEDs, 32 steps and 16 target slots per bank. |
-| Targets | Drag parameter headings into a slot; new assignments start at 100% target depth, and moving targets between banks retains depth and phase. |
-| Sequencer controls | Timing, direction, polarities, depth, offset, attack/release and waveform or user sequence. ONCE can be triggered by host MIDI notes. |
-| Independent Gate | Uses bank 1 timing with Input / Effect / Output / Off routing, Short/Long lengths and separate GT ATT/REL smoothing. |
+| Targets | Drag parameter headings or power LEDs into a slot; new assignments start at 100% target depth, and moving targets between banks retains depth and phase. |
+| Sequencer controls | Timing, Direction Mode, traversal direction, polarities, depth, offset, attack/release and waveform or user sequence. |
+| Independent Gate | Uses bank 1 timing with Input / Effect / Output / Off routing, Short/Long lengths and separate GT ATT/REL smoothing (0–100 ms; 0 ms is immediate). |
 
-The shared target engine uses mirrored step magnitude for eligible switch and radio choices, resolving the visible shaped step before target depth. Dynamis currently exposes rotary sequencer targets only; compression direction selectors support automation and MIDI Learn rather than sequencer assignment. Continuous knob modulation is unchanged.
+The shared target engine uses mirrored step magnitude for eligible switch and radio choices, resolving the visible shaped step before target depth. Dynamis exposes rotary targets, global Power, COMP/MBC/EXP/LMTR power, the three MBC band power LEDs, and ENV controls/source/power. Drag the power LED itself; FX selector dragging still reorders the chain. Animate shows the effective switch state without writing it to the preset or host parameter. Compression direction selectors support automation and MIDI Learn rather than sequencer assignment. SQ ATT and SQ REL at zero remove additional generic parameter ramps for active targets; Step and Env Step hold exact step values. Intrinsic compressor, crossover and limiter timing is unchanged.
+
+Direction Mode selects Normal (free run or host sync), Played (restart on a MIDI phrase, release to stop), Step (advance once per phrase), Env Played or Env Step (trigger from the Envelope Follower). Chords count as one phrase; all notes must release to rearm. ENV triggers at 50% and rearms at 45%; the envelope-driven clock responds on the following audio callback.
+
+Click ENV beside SEQ 1 for the Envelope Follower. Enable its power independently and choose INT or EXT; EXT uses the existing sidechain input and contributes no modulation when that bus is unavailable. SENS, ATT, REL, HP, LP and bipolar DEPTH shape the detector, with a live graph and 16 independent ENV target slots. Drag effect parameter headings or power LEDs to ENV TARGETS. ENV power defaults off; it applies after sequencer modulation and does not feed back to its own controls or the Gate. The main effect detector paths remain independent. The selected bank, ENV view and expanded panel are retained per host instance.
 
 The master SEQ LED does not disable the Gate. The audio-triggered EXP noise gate is a separate effect.
 
@@ -404,6 +408,7 @@ THEME blends artwork into the gradient, while Hide Bar independently controls th
 | Limiter | Input/output waveforms, ceiling, maximum true peak/GR, clips and integrated LUFS |
 | Multiband | Frequency-region colours and crossover lines |
 | Meters | Four LED colours, unlit background and peak-hold highlight |
+| Envelope follower | Detector input and envelope trace/targets |
 
 The factory Right Gradient Top / colour bar is `#51416F`. Existing themes retain their explicitly saved colours; reset the individual swatch to use the factory colour. Older themes missing display roles use the factory display palette.
 

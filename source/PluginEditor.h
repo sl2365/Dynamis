@@ -21,6 +21,7 @@ public:
     void paintOverChildren(juce::Graphics&) override;
     void resized() override;
     void mouseDown(const juce::MouseEvent&) override;
+    void mouseDrag(const juce::MouseEvent&) override;
     void mouseEnter(const juce::MouseEvent&) override;
     bool keyPressed(const juce::KeyPress&) override;
 
@@ -97,6 +98,7 @@ private:
         std::function<juce::String()> parameterIdProvider;
         bool dragHandleOnly = false;
         bool dragHandleRight = false;
+        bool fixedCaptionWidth = false;
         void setTargetAppearance(bool assigned, juce::Colour accent);
         void refreshThemeColour();
         void paint(juce::Graphics&) override;
@@ -113,6 +115,7 @@ private:
         std::unique_ptr<SliderAttachment> attachment;
         juce::String help;
         juce::String parameterId;
+        int targetChoice = 0;
     };
 
     class SequencerPanel;
@@ -248,11 +251,16 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> compRmsAttachment, compAutoAttachment, compAutoReleaseAttachment, compExternalAttachment, limAutoAttachment, limTruePeakAttachment, expExternalAttachment, expRmsAttachment, expAutoReleaseAttachment;
     juce::ToggleButton sidechainListenButton, deltaButton, limMatchButton, limStatsResetButton;
     bool graphWasActive = false;
+    bool effectivePower(const juce::ToggleButton& button, const juce::String& id, bool inverted = false) const noexcept
+    {
+        const auto value = processor.getSequencerAnimatedNormalised(id);
+        return value.has_value() ? ((*value >= 0.5f) != inverted) : button.getToggleState();
+    }
     bool selectedFxDisplayActive() const noexcept
     {
-        return bypassButton.getToggleState() && (fxView == FxView::compressor ? compPowerButton.getToggleState()
-            : fxView == FxView::expander ? expPowerButton.getToggleState()
-            : fxView == FxView::limiter ? limPowerButton.getToggleState() : mbPowerButton.getToggleState());
+        return effectivePower(bypassButton, "bypass", true) && (fxView == FxView::compressor ? effectivePower(compPowerButton, "compEnabled", false)
+            : fxView == FxView::expander ? effectivePower(expPowerButton, "expEnabled", false)
+            : fxView == FxView::limiter ? effectivePower(limPowerButton, "limEnabled", false) : effectivePower(mbPowerButton, "mbEnabled", false));
     }
     static constexpr int fxSelectorStart = 340, fxSelectorWidth = 58, fxSelectorPitch = 72;
     static juce::Rectangle<int> fxSelectorSlot(int slot) noexcept
@@ -355,6 +363,8 @@ private:
     void refreshPresetList();
     void updatePresetNavigationDisplay();
     void setSequencerOpen(bool);
+    void storeLowerPanelState();
+    void restoreLowerPanelView();
     void showZoomMenu();
     void setZoomPercent(int);
     void updateZoomLimits();
@@ -403,6 +413,8 @@ private:
     bool presetBrowserOpen = false;
     bool favouritesViewSelected = false;
     bool sequencerOpen = false;
+    bool envelopeViewSelected = false;
+    int selectedSequencerBank = 0;
     bool previousPresetKeyDown = false;
     bool nextPresetKeyDown = false;
     int selectedPresetBrowserColumn = 0;
