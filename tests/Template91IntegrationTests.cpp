@@ -12,14 +12,14 @@ struct Smoother {
 int main()
 {
  using namespace templatefx::sequencer;
- static_assert(targets.size()==93);
+ static_assert(targets.size()==95);
  assert(targetChoiceForParameter("limTransientShape")==77);
  assert(targetChoiceForParameter("bypass")==bypassTargetChoice);
  assert(targetChoiceForParameter("compEnabled")==compPowerTargetChoice);
  assert(targetChoiceForParameter("mbHighBypass")==mbFirstPowerTargetChoice+2);
  assert(targetChoiceForParameter("envExternal")==envExternalTargetChoice);
  assert(isEnvelopeDestination(bypassTargetChoice) && isEnvelopeDestination(mbFirstPowerTargetChoice));
- assert(!isEnvelopeDestination(sequencerDepthTargetChoice) && !isEnvelopeDestination(envEnabledTargetChoice));
+ assert(isEnvelopeDestination(sequencerDepthTargetChoice) && !isEnvelopeDestination(envEnabledTargetChoice));
  assert(isTargetAssignmentId("envTarget1") && !isTargetAssignmentId("envTarget1_depth"));
  for (float canonical : {0.0f,0.25f,0.375f,0.5f,0.625f,0.75f,1.0f}) {
    std::array<ModulationFrame, bankCount> frames{};

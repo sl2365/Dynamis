@@ -117,6 +117,7 @@ void DynamisAudioProcessor::stripInstanceProperties(juce::ValueTree& state)
     // Presets never carry instance-only UI state, even if externally edited.
     state.removeProperty("instanceZoom", nullptr);
     state.removeProperty("instanceFxView", nullptr);
+    state.removeProperty("instanceOttView", nullptr);
     state.removeProperty("editorLowerPanelState", nullptr);
 
 }
@@ -559,6 +560,7 @@ juce::Result DynamisAudioProcessor::completeCompatibleState(juce::ValueTree& sta
         [](int schema)
         {
             if (schema == stateSchemaVersion) return static_cast<int>(targets.size());
+            if (schema == 3) return 93;
             if (schema == 2) return 77;
             if (schema == 1) return 74;
             return -1;
@@ -899,9 +901,9 @@ DynamisAudioProcessor::createParameterLayout()
     layout.push_back(std::make_unique<APB>(juce::ParameterID("compExternal", 1), "Compressor External Sidechain", false));
     layout.push_back(std::make_unique<APB>(juce::ParameterID("compAuto", 1), "Compressor Automatic Makeup", false));
     layout.push_back(std::make_unique<APF>(juce::ParameterID("compScHP", 1), "Sidechain Highpass",
-        juce::NormalisableRange<float>(0.0f, 1000.0f, 1.0f), 0.0f, hz));
+        juce::NormalisableRange<float>(0.0f, 20000.0f, 1.0f), 0.0f, hz));
     layout.push_back(std::make_unique<APF>(juce::ParameterID("compScLP", 1), "Sidechain Lowpass",
-        juce::NormalisableRange<float>(1000.0f, 20000.0f, 1.0f), 20000.0f, hz));
+        juce::NormalisableRange<float>(20.0f, 20000.0f, 1.0f), 20000.0f, hz));
     layout.push_back(std::make_unique<APF>(juce::ParameterID("compLink", 1), "Compressor Stereo Link",
         juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 100.0f,
         juce::AudioParameterFloatAttributes().withLabel("%")));
@@ -917,9 +919,9 @@ DynamisAudioProcessor::createParameterLayout()
         juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f), 0.0f, ms));
     layout.push_back(std::make_unique<APB>(juce::ParameterID("limAuto", 1), "Limiter Adaptive Release", false));
     layout.push_back(std::make_unique<APF>(juce::ParameterID("expScHP", 1), "Expander Sidechain Highpass",
-        juce::NormalisableRange<float>(0.0f, 1000.0f, 1.0f), 0.0f, hz));
+        juce::NormalisableRange<float>(0.0f, 20000.0f, 1.0f), 0.0f, hz));
     layout.push_back(std::make_unique<APF>(juce::ParameterID("expScLP", 1), "Expander Sidechain Lowpass",
-        juce::NormalisableRange<float>(1000.0f, 20000.0f, 1.0f), 20000.0f, hz));
+        juce::NormalisableRange<float>(20.0f, 20000.0f, 1.0f), 20000.0f, hz));
     layout.push_back(std::make_unique<APB>(juce::ParameterID("expExternal", 1), "Expander External Sidechain", false));
     for (size_t band = 0; band < dynamis::bandCount; ++band)
     {
@@ -1024,6 +1026,16 @@ DynamisAudioProcessor::createParameterLayout()
                 .withStringFromValueFunction([](float v, int) { return juce::String(v*200.0f-100.0f, v==0.5f?0:1)+"%"; })
                 .withValueFromStringFunction([](const juce::String& v) { return (v.getFloatValue()+100.0f)/200.0f; })));
     }
+    layout.push_back(std::make_unique<APB>(juce::ParameterID("limThresholdCeilingLink", 1), "Link Limiter Threshold and Ceiling", false));
+    for (const auto* id : {"compScHPSlope", "compScLPSlope", "expScHPSlope", "expScLPSlope"})
+        layout.push_back(std::make_unique<APC>(juce::ParameterID(id, 1), juce::String(id).startsWith("comp") ?
+            (juce::String(id).contains("HP") ? "Compressor SC Highpass Slope" : "Compressor SC Lowpass Slope") :
+            (juce::String(id).contains("HP") ? "Expander SC Highpass Slope" : "Expander SC Lowpass Slope"),
+            juce::StringArray {"6 dB", "12 dB", "24 dB", "48 dB", "72 dB"}, 0));
+    for (const auto* id : {"mbUpDepth", "mbDownDepth"})
+        layout.push_back(std::make_unique<APF>(juce::ParameterID(id,1),
+            juce::String(id)=="mbUpDepth" ? "Multiband Upward Strength" : "Multiband Downward Strength",
+            juce::NormalisableRange<float>(0.0f,100.0f,0.1f),100.0f,juce::AudioParameterFloatAttributes().withLabel("%")));
     return { layout.begin(), layout.end() };
 }
 
@@ -1048,7 +1060,9 @@ void DynamisAudioProcessor::bindParameterPointers()
     raw.compAuto = bind("compAuto");
     raw.compAutoRelease = bind("compAutoRelease");
     raw.compScHP = bind("compScHP");
+    raw.compScHPSlope = bind("compScHPSlope");
     raw.compScLP = bind("compScLP");
+    raw.compScLPSlope = bind("compScLPSlope");
     raw.compLink = bind("compLink");
     raw.compDrive = bind("compDrive");
     raw.compPunch = bind("compPunch");
@@ -1056,7 +1070,9 @@ void DynamisAudioProcessor::bindParameterPointers()
     raw.expEnabled = bind("expEnabled");
     raw.expGate = bind("expGate");
     raw.expScHP = bind("expScHP");
+    raw.expScHPSlope = bind("expScHPSlope");
     raw.expScLP = bind("expScLP");
+    raw.expScLPSlope = bind("expScLPSlope");
     raw.expExternal = bind("expExternal");
     raw.expRms = bind("expRms");
     raw.expAutoRelease = bind("expAutoRelease");
@@ -1065,6 +1081,8 @@ void DynamisAudioProcessor::bindParameterPointers()
     const char* expIds[] = { "expThreshold", "expRatio", "expRange", "expAttack", "expHold", "expRelease", "expHysteresis" };
     for (size_t i = 0; i < raw.expParams.size(); ++i) raw.expParams[i] = bind(expIds[i]);
     raw.mbEnabled = bind("mbEnabled");
+    raw.mbUpDepth = bind("mbUpDepth");
+    raw.mbDownDepth = bind("mbDownDepth");
     raw.mbLowCross = bind("mbLowCross");
     raw.mbHighCross = bind("mbHighCross");
     raw.mbSlope = bind("mbSlope");
@@ -1431,7 +1449,10 @@ float DynamisAudioProcessor::applySequencerFrames(int targetChoice, float baseVa
         else if (std::abs(envAmount)>=0.5f)
         {
             const bool on=(envBlockLevel>=0.5f)==(envAmount>0.0f);
-            value=(on != ((targetChoice==templatefx::sequencer::bypassTargetChoice || targetChoice>=templatefx::sequencer::mbFirstPowerTargetChoice))) ? 1.0f : 0.0f;
+            const bool invertedPower = targetChoice == templatefx::sequencer::bypassTargetChoice
+                || (targetChoice >= templatefx::sequencer::mbFirstPowerTargetChoice
+                    && targetChoice < templatefx::sequencer::mbFirstPowerTargetChoice + 3);
+            value = (on != invertedPower) ? 1.0f : 0.0f;
         }
     }
     const float actual = parameter->convertFrom0to1(value);
@@ -1842,11 +1863,10 @@ void DynamisAudioProcessor::processBlock(
         const bool bipolar = sequenceEnabled && load(bankRaw.sequencerBipolar) >= 0.5f;
         const bool unipolarNegative = sequenceEnabled && ! bipolar
             && load(bankRaw.sequencerUnipolarNegative) >= 0.5f;
-        const bool sequenceModulating = sequenceEnabled && clockRunning;
-        const auto modulatedPrevious = [this, bank, sequenceModulating, &priorFrames](int target, const std::atomic<float>* parameter)
+        const auto modulatedPrevious = [this, bank, clockEnabled, &priorFrames](int target, const std::atomic<float>* parameter)
         {
             const float base = load(parameter);
-            return sequenceModulating ? applySequencerFrames(templatefx::sequencer::bankControlChoice(target, bank), base, priorFrames) : base;
+            return clockEnabled ? applySequencerFrames(templatefx::sequencer::bankControlChoice(target, bank), base, priorFrames) : base;
         };
         if (sequenceEnabled)
         {
@@ -1967,7 +1987,8 @@ void DynamisAudioProcessor::processBlock(
     {
         bool assigned = false;
         for (const auto& frame : frames) assigned = assigned || frame[target].assigned;
-        if (!assigned) sequencerAnimatedNormalised[target - 1].store(-1.0f, std::memory_order_relaxed);
+        if (!assigned && !(isSequencerControlDestination(static_cast<int>(target)) && envAmounts[target] != 0.0f))
+            sequencerAnimatedNormalised[target - 1].store(-1.0f, std::memory_order_relaxed);
     }
     const auto sequenced = [this, &frames](int target, const std::atomic<float>* parameter)
     { return applySequencerFrames(target, load(parameter), frames); };
@@ -2083,7 +2104,8 @@ void DynamisAudioProcessor::processBlock(
                            sequenced(expScHPTargetChoice, raw.expScHP), sequenced(expScLPTargetChoice, raw.expScLP),
                            load(raw.expRms) >= 0.5f, load(raw.expAutoRelease) >= 0.5f,
                            sequenced(expLinkTargetChoice, raw.expLink),
-                           dynamis::expanderKneeWidth(juce::roundToInt(load(raw.expKnee))));
+                           dynamis::expanderKneeWidth(juce::roundToInt(load(raw.expKnee))),
+                           juce::roundToInt(load(raw.expScHPSlope)), juce::roundToInt(load(raw.expScLPSlope)));
     }
     else if (expAwake) { expander.reset(); expAwake = false; }
     setModulatedTarget(compressorBlend, effectiveComp ? 1.0f : 0.0f, hard(compPowerTargetChoice));
@@ -2099,7 +2121,8 @@ void DynamisAudioProcessor::processBlock(
             sequenced(compReleaseTargetChoice, raw.compRelease),
             load(raw.compRms) >= 0.5f, sequenced(compLinkTargetChoice, raw.compLink),
             sequenced(compScHPTargetChoice, raw.compScHP), sequenced(compScLPTargetChoice, raw.compScLP), currentSampleRate,
-            load(raw.compAutoRelease) >= 0.5f, compMode);
+            load(raw.compAutoRelease) >= 0.5f, compMode,
+            juce::roundToInt(load(raw.compScHPSlope)), juce::roundToInt(load(raw.compScLPSlope)));
     }
     else if (compAwake)
     {
@@ -2114,6 +2137,8 @@ void DynamisAudioProcessor::processBlock(
     setModulatedTarget(characterPunch, sequenced(compPunchTargetChoice, raw.compPunch) * 0.01f, hard(compPunchTargetChoice));
     setModulatedTarget(localCompBlend, sequenced(compBlendTargetChoice, raw.compBlend) * 0.01f, hard(compBlendTargetChoice));
     setModulatedTarget(multibandBlend, effectiveMb ? 1.0f : 0.0f, hard(mbPowerTargetChoice));
+    const float mbUp = sequenced(mbUpDepthTargetChoice, raw.mbUpDepth);
+    const float mbDown = sequenced(mbDownDepthTargetChoice, raw.mbDownDepth);
     if (multibandBlend.getCurrentValue() > 0.0f || multibandBlend.getTargetValue() > 0.0f)
     {
         mbAwake = true;
@@ -2136,7 +2161,7 @@ void DynamisAudioProcessor::processBlock(
                 static_cast<dynamis::BandMode>(juce::jlimit(0, 2, juce::roundToInt(load(raw.mbModes[band])))),
                 load(raw.mbRms[band]) >= 0.5f,
                 25.0f * static_cast<float>(juce::jlimit(0, 4, juce::roundToInt(load(raw.mbLink[band])))),
-                sequenced(multibandFirstMixTargetChoice + static_cast<int>(band), raw.mbMix[band]), load(raw.mbAutoRelease[band]) >= 0.5f);
+                sequenced(multibandFirstMixTargetChoice + static_cast<int>(band), raw.mbMix[band]), load(raw.mbAutoRelease[band]) >= 0.5f, mbUp, mbDown);
         }
         multiband.configureRouting(bypassed, soloed);
     }
@@ -2448,6 +2473,7 @@ void DynamisAudioProcessor::getStateInformation(juce::MemoryBlock& destination)
     state.setProperty("schemaVersion", stateSchemaVersion, nullptr);
     state.setProperty("instanceZoom", getInstanceZoom(), nullptr);
     state.setProperty("instanceFxView", static_cast<int>(getInstanceFxView()), nullptr);
+    state.setProperty("instanceOttView", getInstanceOttView(), nullptr);
     if (const int lowerPanel = getEditorLowerPanelState(); lowerPanel >= 0)
         state.setProperty("editorLowerPanelState", lowerPanel, nullptr);
     writeMidiMappingsToState(state);
@@ -2484,6 +2510,7 @@ void DynamisAudioProcessor::setStateInformation(const void* data, int size)
     setInstanceZoom(static_cast<int>(state.getProperty("instanceZoom", getInstanceZoom())));
     if (validLowerPanel) setEditorLowerPanelState(static_cast<int>(lowerPanel));
     if (validView) setInstanceFxView(static_cast<FxView>(static_cast<int>(view)));
+    setInstanceOttView(static_cast<bool>(state.getProperty("instanceOttView", false)));
     stripInstanceProperties(state);
     setSavedParameterState(state);
     parameters.replaceState(state);

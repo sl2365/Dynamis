@@ -188,75 +188,117 @@ private:
     ProgrammeRelease programme;
 };
 
-// Optional detector-only filters for compressor and expander. A 6 dB/octave
-// first-order highpass and lowpass are independently bypassable.
+// Detector-only selectable Butterworth slopes. Choice zero preserves the
+// original 6 dB/octave filter exactly for existing presets.
 class DetectorFilter
 {
 public:
     using Stereo = std::array<float, 2>;
-    void reset() noexcept { hpState = {}; lpState = {}; lastOutput = {}; initialised = false; }
+    void reset() noexcept { hp = {}; lp = {}; lastOutput = {}; initialised = false; }
     Stereo filteredKey() const noexcept { return lastOutput; }
-    void configure(float hpHz, float lpHz, double sr) noexcept
+    void configure(float hpHz, float lpHz, double sr, int hpSlope = 0, int lpSlope = 0) noexcept
     {
         const auto coefficient = [sr](float frequency)
         {
             const double f = std::clamp(static_cast<double>(frequency), 1.0, std::max(1.0, sr * 0.45));
             return static_cast<float>(std::exp(-6.283185307179586 * f / std::max(1.0, sr)));
         };
-        hpTarget = hpHz > 0.0f ? 1.0f : 0.0f;
-        lpTarget = lpHz < 20000.0f ? 1.0f : 0.0f;
-        hpCoeffTarget = coefficient(hpHz);
-        lpCoeffTarget = coefficient(lpHz);
-        smooth = timeCoefficient(10.0f, sr);
-        if (!initialised)
+        const auto tangent = [sr](float frequency)
         {
-            hpMix = hpTarget; lpMix = lpTarget;
-            hpCoeff = hpCoeffTarget; lpCoeff = lpCoeffTarget;
-            initialised = true;
-        }
+            const double f = std::clamp(static_cast<double>(frequency), 1.0, std::max(1.0, sr * 0.45));
+            return static_cast<float>(std::tan(3.14159265358979323846 * f / std::max(1.0, sr)));
+        };
+        smooth = timeCoefficient(10.0f, sr);
+        hp.configure(hpHz > 0.0f, coefficient(hpHz), tangent(hpHz), hpSlope, initialised);
+        lp.configure(lpHz < 20000.0f, coefficient(lpHz), tangent(lpHz), lpSlope, initialised);
+        initialised = true;
     }
     Stereo process(float left, float right) noexcept
     {
-        if (hpMix == 0.0f && lpMix == 0.0f && hpTarget == 0.0f && lpTarget == 0.0f)
-        {
-            hpState = { left, right }; lpState = hpState;
-            hpCoeff = hpCoeffTarget; lpCoeff = lpCoeffTarget;
-            lastOutput = hpState;
-            return lastOutput;
-        }
-        hpMix = smoothTo(hpMix, hpTarget); lpMix = smoothTo(lpMix, lpTarget);
-        hpCoeff = smoothTo(hpCoeff, hpCoeffTarget); lpCoeff = smoothTo(lpCoeff, lpCoeffTarget);
-        Stereo signal { left, right };
-        for (std::size_t ch = 0; ch < signal.size(); ++ch)
-        {
-            float x = signal[ch];
-            if (hpMix > 0.0f)
-            {
-                hpState[ch] = x + hpCoeff * (hpState[ch] - x);
-                x -= hpMix * hpState[ch];
-            }
-            else hpState[ch] = x;
-            if (lpMix > 0.0f)
-            {
-                lpState[ch] = x + lpCoeff * (lpState[ch] - x);
-                x += lpMix * (lpState[ch] - x);
-            }
-            else lpState[ch] = x;
-            signal[ch] = x;
-        }
-        lastOutput = signal;
-        return signal;
+        lastOutput = lp.process(hp.process({left,right}, true, smooth), false, smooth);
+        return lastOutput;
     }
 private:
-    float smoothTo(float current, float target) const noexcept
+    static float smoothTo(float current, float target, float smooth) noexcept
     {
         const float next = target + smooth * (current - target);
         return std::abs(next - target) < 1.0e-6f ? target : next;
     }
-    Stereo hpState {}, lpState {}, lastOutput {};
-    float hpTarget = 0.0f, lpTarget = 0.0f, hpMix = 0.0f, lpMix = 0.0f;
-    float hpCoeff = 0.0f, lpCoeff = 0.0f, hpCoeffTarget = 0.0f, lpCoeffTarget = 0.0f, smooth = 0.0f;
-    bool initialised = false;
+    struct Section
+    {
+        float s1=0, s2=0;
+        float process(float x, float g, float k, bool high) noexcept
+        {
+            const float a1=1.0f/(1.0f+g*(g+k));
+            const float v1=a1*(s1+g*(x-s2));
+            const float v2=s2+g*v1;
+            s1=2*v1-s1; s2=2*v2-s2;
+            return high ? x-k*v1-v2 : v2;
+        }
+    };
+    struct Filter
+    {
+        // Each slope has its own history for smooth, reversible transitions.
+        static constexpr std::array<int, 5> sections {0,1,2,4,6};
+        std::array<std::array<std::array<Section,6>,2>,5> states {};
+        std::array<float,5> weights {1,0,0,0,0};
+        std::array<std::array<float,6>,5> damping {};
+        Stereo legacy {};
+        float mix=0, mixTarget=0, coeff=0, coeffTarget=0, g=0, gTarget=0;
+        int selected=0;
+        void configure(bool on, float newCoeff, float newG, int slope, bool ready) noexcept
+        {
+            mixTarget=on?1.0f:0.0f; coeffTarget=newCoeff; gTarget=newG;
+            const int next=std::clamp(slope,0,4);
+            if (!ready || next!=selected)
+            {
+                if (weights[static_cast<size_t>(next)]==0) states[static_cast<size_t>(next)]={};
+                selected=next;
+                for (size_t j=1;j<sections.size();++j)
+                    for (int i=0;i<sections[j];++i)
+                        damping[j][static_cast<size_t>(i)]=static_cast<float>(2.0*std::cos(
+                            (2.0*i+1.0)*3.14159265358979323846/(4.0*sections[j])));
+            }
+            if (!ready)
+            {
+                mix=mixTarget; coeff=coeffTarget; g=gTarget;
+                weights={}; weights[static_cast<size_t>(selected)]=1;
+            }
+        }
+        Stereo process(Stereo input, bool high, float smooth) noexcept
+        {
+            mix=DetectorFilter::smoothTo(mix,mixTarget,smooth);
+            coeff=DetectorFilter::smoothTo(coeff,coeffTarget,smooth);
+            g=DetectorFilter::smoothTo(g,gTarget,smooth);
+            for (size_t j=0;j<weights.size();++j)
+                weights[j]=DetectorFilter::smoothTo(weights[j],j==static_cast<size_t>(selected)?1.0f:0.0f,smooth);
+            if (mix==0.0f) { legacy=input; return input; }
+            const float sum=weights[0]+weights[1]+weights[2]+weights[3]+weights[4];
+            Stereo output {};
+            for (size_t ch=0;ch<input.size();++ch)
+            {
+                const float x=input[ch];
+                legacy[ch]=x+coeff*(legacy[ch]-x);
+                float filtered=weights[0]*(high?x-legacy[ch]:legacy[ch]);
+                for (size_t j=1;j<weights.size();++j)
+                {
+                    if (weights[j]==0) continue;
+                    float y=x;
+                    for (int i=0;i<sections[j];++i)
+                        y=states[j][ch][static_cast<size_t>(i)].process(y,g,damping[j][static_cast<size_t>(i)],high);
+                    filtered += weights[j]*y;
+                }
+                // Fast legacy path preserves the previous arithmetic.
+                output[ch]=weights[0]==1.0f && high ? x-mix*legacy[ch]
+                    : x+mix*(filtered/sum-x);
+            }
+            return output;
+        }
+    };
+    Filter hp,lp;
+    Stereo lastOutput {};
+    float smooth=0;
+    bool initialised=false;
 };
 
 // Variable-link stereo Peak/RMS detector. Attack opens, hold delays closure, release
@@ -277,7 +319,7 @@ public:
     void configure(float t, float r, float maxReduction, float a, float h,
                    float rel, float hyst, bool gateMode, double sr,
                    float hpHz = 0.0f, float lpHz = 20000.0f,
-                   bool rmsMode = false, bool autoRelease = false, float linkPercent = 100.0f, float kneeDb = 0.0f) noexcept
+                   bool rmsMode = false, bool autoRelease = false, float linkPercent = 100.0f, float kneeDb = 0.0f, int hpSlope = 0, int lpSlope = 0) noexcept
     {
         threshold = t; ratio = r; range = maxReduction; gate = gateMode;
         openLevel = fromDb(t); closeLevel = fromDb(t - hyst);
@@ -288,7 +330,7 @@ public:
             state.holdRemaining = std::min(state.holdRemaining, holdSamples);
             state.programme.configure(rel, sr);
         }
-        detector.configure(hpHz, lpHz, sr);
+        detector.configure(hpHz, lpHz, sr, hpSlope, lpSlope);
         rmsCoeff = timeCoefficient(10.0f, sr);
         modeStep = static_cast<float>(1.0 / std::max(1.0, sr * 0.01));
         rmsTarget = rmsMode ? 1.0f : 0.0f;
@@ -509,7 +551,7 @@ public:
     }
     void configure(float t, float r, float k, float a, float rel, bool rmsMode,
                    float linkPercent, float hpHz, float lpHz, double sr, bool autoRelease = false,
-                   BandMode mode = BandMode::downward) noexcept
+                   BandMode mode = BandMode::downward, int hpSlope = 0, int lpSlope = 0) noexcept
     {
         threshold = t; ratio = r; knee = k;
         attack = timeCoefficient(a, sr); release = timeCoefficient(rel, sr);
@@ -532,7 +574,7 @@ public:
             rmsMix = rmsTarget; link = linkTarget; adaptiveMix = adaptiveTarget;
             downMix = downTarget; upMix = upTarget; initialised = true;
         }
-        detector.configure(hpHz, lpHz, sr);
+        detector.configure(hpHz, lpHz, sr, hpSlope, lpSlope);
     }
     Stereo gain(float left, float right, bool mono = false) noexcept
     {
@@ -797,7 +839,8 @@ public:
         initialised = false;
     }
     void configure(float t, float r, float k, float a, float rel, double sr, BandMode mode,
-                   bool rmsMode = false, float linkPercent = 100.0f, bool autoRelease = false) noexcept
+                   bool rmsMode = false, float linkPercent = 100.0f, bool autoRelease = false,
+                   float upwardPercent = 100.0f, float downwardPercent = 100.0f) noexcept
     {
         threshold = t; ratio = r; knee = k;
         downward.configure(t, r, k, a, rel, sr);
@@ -809,8 +852,8 @@ public:
         modeStep = static_cast<float>(1.0 / std::max(1.0, sr * 0.01));
         rmsCoeff = timeCoefficient(10.0f, sr);
         rmsTarget = rmsMode ? 1.0f : 0.0f;
-        downTarget = mode == BandMode::upward ? 0.0f : 1.0f;
-        upTarget = mode == BandMode::downward ? 0.0f : 1.0f;
+        downTarget = mode == BandMode::upward ? 0.0f : std::clamp(downwardPercent * 0.01f,0.0f,1.0f);
+        upTarget = mode == BandMode::downward ? 0.0f : std::clamp(upwardPercent * 0.01f,0.0f,1.0f);
         if (!initialised)
         {
             downMix = downTarget; upMix = upTarget; rmsMix = rmsTarget; linkMix = linkTarget; autoMix = autoTarget;
@@ -1081,9 +1124,10 @@ public:
     void configureBand(std::size_t band, float threshold, float ratio, float knee,
                        float attack, float release, float makeupDb, double sr,
                        BandMode mode = BandMode::downward, bool rmsMode = false, float linkPercent = 100.0f,
-                       float mixPercent = 100.0f, bool autoRelease = false) noexcept
+                       float mixPercent = 100.0f, bool autoRelease = false,
+                       float upwardPercent = 100.0f, float downwardPercent = 100.0f) noexcept
     {
-        compressors[band].configure(threshold, ratio, knee, attack, release, sr, mode, rmsMode, linkPercent, autoRelease);
+        compressors[band].configure(threshold, ratio, knee, attack, release, sr, mode, rmsMode, linkPercent, autoRelease, upwardPercent, downwardPercent);
         makeupTarget[band] = fromDb(makeupDb);
         mixTarget[band] = std::clamp(mixPercent * 0.01f, 0.0f, 1.0f);
     }

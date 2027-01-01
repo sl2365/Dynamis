@@ -75,7 +75,7 @@ struct TargetInfo
     TargetResponse response = TargetResponse::automatic;
 };
 
-inline constexpr std::array<TargetInfo, 93> targets
+inline constexpr std::array<TargetInfo, 95> targets
 {{
     { "mix", "Dry / Wet" },
     { "output", "Output" },
@@ -169,7 +169,9 @@ inline constexpr std::array<TargetInfo, 93> targets
     { "limEnabled", "LMTR Power" },
     { "mbLowBypass", "Low Power" },
     { "mbMidBypass", "Mid Power" },
-    { "mbHighBypass", "High Power" }
+    { "mbHighBypass", "High Power" },
+    { "mbUpDepth", "MBC Upward" },
+    { "mbDownDepth", "MBC Downward" }
 }};
 
 inline constexpr int mixTargetChoice = 1;
@@ -223,16 +225,28 @@ inline constexpr int envDepthTargetChoice = 84;
 inline constexpr int envEnabledTargetChoice = 85;
 inline constexpr int envExternalTargetChoice = 86;
 inline constexpr int envBank = 3; // View identity, never a clock.
+inline constexpr bool isSequencerControlDestination(int choice) noexcept
+{
+    return choice >= sequencerAttackTargetChoice && choice <= sequencerGateReleaseTargetChoice;
+}
+inline constexpr bool isModulatorDestination(int choice) noexcept
+{
+    return isSequencerControlDestination(choice)
+        || (choice >= envSensitivityTargetChoice && choice <= envExternalTargetChoice);
+}
 inline constexpr bool isEnvelopeDestination(int choice) noexcept
 {
-    // Only implemented effect parameters. No ENV, sequencer or Gate feedback.
-    return choice >= 1 && (choice <= 3 || (choice >= 26 && choice <= 78) || (choice >= 87 && choice <= 93));
+    // ENV may modulate sequencer/Gate controls through the previous-block
+    // snapshot, but cannot feed directly back into any of its own controls.
+    return choice > 0 && choice <= static_cast<int>(targets.size())
+        && !(choice >= envSensitivityTargetChoice && choice <= envExternalTargetChoice);
 }
 inline constexpr int canonicalTargetChoice(int choice) noexcept { return choice; }
 inline juce::String envTargetId(int slot) { return "envTarget" + juce::String(slot + 1); }
 inline juce::String envTargetDepthId(int slot) { return envTargetId(slot) + "_depth"; }
 inline juce::String envTargetEnabledId(int slot) { return envTargetId(slot) + "_enabled"; }
 
+inline constexpr int mbUpDepthTargetChoice = 94, mbDownDepthTargetChoice = 95;
 inline constexpr int compPowerTargetChoice = 87, mbPowerTargetChoice = 88, expPowerTargetChoice = 89, limPowerTargetChoice = 90, mbFirstPowerTargetChoice = 91;
 
 inline constexpr int bankControlChoice(int baseChoice, int bank) noexcept

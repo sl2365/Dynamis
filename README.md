@@ -101,8 +101,8 @@ Reduces dynamic range above or below the threshold, or both. Use it to control l
 | --- | --- | --- | --- |
 | PEAK / RMS | Instantaneous peak or 10 ms exponentially averaged RMS detection | Peak/RMS | Peak |
 | LINK | Independent to fully linked stereo detection | 0–100% | 100% |
-| SC HP | High-pass detector filter | 0–1000 Hz | Off (0 Hz) |
-| SC LP | Low-pass detector filter | 1–20 kHz | Off (20 kHz) |
+| SC HP | High-pass detector filter | 20 Hz–20 kHz + Off | Off (0 Hz) |
+| SC LP | Low-pass detector filter | 20 Hz–20 kHz | Off (20 kHz) |
 | EXT SC | Select the auxiliary host sidechain input | Off/On | Off |
 | LISTEN | Temporarily audition the filtered detector signal | Off/On | Off |
 | DRIVE | Analogue-style soft saturation after makeup | 0–24 dB | 0 dB |
@@ -274,8 +274,8 @@ Reduces quiet sounds below THRESH. Use downward expansion for natural background
 | A | Programme-dependent Automatic Release | Off/On | Off |
 | HYST | Difference between opening and closing thresholds | 0–12 dB | 3 dB |
 | LINK | Independent to linked stereo gain envelopes | 0–100% | 100% |
-| SC HP | High-pass detector filter | 0–1000 Hz | Off (0 Hz) |
-| SC LP | Low-pass detector filter | 1–20 kHz | Off (20 kHz) |
+| SC HP | High-pass detector filter | 20 Hz–20 kHz + Off | Off (0 Hz) |
+| SC LP | Low-pass detector filter | 20 Hz–20 kHz | Off (20 kHz) |
 | EXT SC | Select auxiliary host sidechain input | Off/On | Off |
 | LISTEN | Temporarily audition the filtered key | Off/On | Off |
 
@@ -299,7 +299,7 @@ All ten rotaries support automation, MIDI Learn and sequencing. Power, GATE, PEA
 
 ### Sidechain and monitoring
 
-COMP and EXP have independent detector filters and external sidechain settings. SC HP/LP are 6 dB/octave filters, constrained below Nyquist; they affect the detector, not the audible signal.
+COMP and EXP have independent detector filters and external sidechain settings. SC HP/LP independently offer 6 (legacy/default), 12, 24, 48 and 72 dB/octave slopes, constrained below Nyquist; they affect the detector, not the audible signal.
 
 To use external ducking or key-triggered gating:
 
@@ -361,7 +361,7 @@ Each meter holds its maximum in a bright segment for 1.5 seconds and then falls 
 | Control | Operation |
 | --- | --- |
 | Logo | Open GUI Zoom (75–300%). Set as Default applies to new instances; projects remember instance zoom. |
-| Randomise | Varies compressor threshold, ratio, knee and timing without changing makeup, output, mix or sequencing. |
+| Randomise | Varies safe shaping parameters of the selected COMP, MBC, EXP or LMTR only; other effects, power, routing, global output, mix and modulation are retained. |
 | Middle-click | Reset a parameter to its factory INIT value. |
 | Left double-click | Restore the current saved preset value. |
 | Shift-drag / scroll | Fine adjustment. Bipolar knobs have a centre detent at the exact neutral value; Shift-drag and scrolling can leave it by one legal increment. No endpoint snapping. |
@@ -384,7 +384,7 @@ The shared target engine uses mirrored step magnitude for eligible switch and ra
 
 Direction Mode selects Normal (free run or host sync), Played (restart on a MIDI phrase, release to stop), Step (advance once per phrase), Env Played or Env Step (trigger from the Envelope Follower). Chords count as one phrase; all notes must release to rearm. ENV triggers at 50% and rearms at 45%; the envelope-driven clock responds on the following audio callback.
 
-Click ENV beside SEQ 1 for the Envelope Follower. Enable its power independently and choose INT or EXT; EXT uses the existing sidechain input and contributes no modulation when that bus is unavailable. SENS, ATT, REL, HP, LP and bipolar DEPTH shape the detector, with a live graph and 16 independent ENV target slots. Drag effect parameter headings or power LEDs to ENV TARGETS. ENV power defaults off; it applies after sequencer modulation and does not feed back to its own controls or the Gate. The main effect detector paths remain independent. The selected bank, ENV view and expanded panel are retained per host instance.
+Click ENV beside SEQ 1 for the Envelope Follower. Enable its power independently and choose INT or EXT; EXT uses the existing sidechain input and contributes no modulation when that bus is unavailable. SENS, ATT, REL, HP, LP and bipolar DEPTH shape the detector, with a live graph and 16 independent ENV target slots. Drag effect or sequencer/Gate parameter headings or power LEDs to ENV TARGETS. Drop any valid target heading on SEQ 1/2/3 to assign it directly to that bank. ENV power defaults off; it applies after sequencer modulation and can modulate sequencer/Gate timing via the previous-block snapshot, but cannot directly feed back to its own controls. The main effect detector paths remain independent. The selected bank, ENV view and expanded panel are retained per host instance.
 
 The master SEQ LED does not disable the Gate. The audio-triggered EXP noise gate is a separate effect.
 
@@ -481,3 +481,7 @@ The source includes independent test suites:
 Tests cover sample rates from 44.1–192 kHz. Windows compilation, host verification, listening checks and CPU/true-peak measurements remain required as noted in the supplied documentation.
 
 See [Changelog.md](Changelog.md) for development history.
+
+### OTT-style multiband controls and limiter link
+
+In MBC, OTT opens independent UP and DOWN compression strength controls in the crossover display area. Both strengths default to 100% (existing behaviour). SET configures an aggressive three-band Both-mode starting point; the existing band controls remain independently adjustable. In LMTR, the circular link between THRESH and CEILING preserves their existing dB difference during direct knob drags, stopping at either range limit. MATCH is still available for auditioning.

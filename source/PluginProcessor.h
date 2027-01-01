@@ -54,6 +54,8 @@ public:
         const int value = static_cast<int>(view);
         if (value >= 0 && value <= 3) instanceFxView.store(value, std::memory_order_relaxed);
     }
+    bool getInstanceOttView() const noexcept { return instanceOttView.load(std::memory_order_relaxed); }
+    void setInstanceOttView(bool value) noexcept { instanceOttView.store(value,std::memory_order_relaxed); }
     int getInstanceZoom() const noexcept { return instanceZoom.load(); }
     void setInstanceZoom(int value) noexcept { instanceZoom.store(juce::jlimit(75, 300, value)); }
     // Instance-only UI flags: bit 0 = open, bit 1 = ENV, bits 2–3 = bank.
@@ -185,6 +187,7 @@ private:
     static templateTheme::SharedThemeStore& sharedTheme();
     std::atomic<int> instanceZoom { 100 };
     std::atomic<int> editorLowerPanelState { -1 };
+    std::atomic<bool> instanceOttView { false };
     std::atomic<int> instanceFxView { static_cast<int>(FxView::compressor) };
     void initialiseInterfaceState();
     void stripInstanceProperties(juce::ValueTree&);
@@ -219,7 +222,7 @@ private:
     void writeMidiMappingsToState(juce::ValueTree&) const;
     void restoreMidiMappingsFromState(juce::ValueTree&);
     void notifyMidiMappingChanged();
-    static constexpr int stateSchemaVersion = 3;
+    static constexpr int stateSchemaVersion = 4;
     static constexpr int channelCount = 2;
 
     using LinearSmoother = juce::SmoothedValue<
@@ -240,7 +243,9 @@ private:
         std::atomic<float>* compAuto = nullptr;
         std::atomic<float>* compAutoRelease = nullptr;
         std::atomic<float>* compScHP = nullptr;
+        std::atomic<float>* compScHPSlope = nullptr;
         std::atomic<float>* compScLP = nullptr;
+        std::atomic<float>* compScLPSlope = nullptr;
         std::atomic<float>* compLink = nullptr;
         std::atomic<float>* compDrive = nullptr;
         std::atomic<float>* compPunch = nullptr;
@@ -248,7 +253,9 @@ private:
         std::atomic<float>* expEnabled = nullptr;
         std::atomic<float>* expGate = nullptr;
         std::atomic<float>* expScHP = nullptr;
+        std::atomic<float>* expScHPSlope = nullptr;
         std::atomic<float>* expScLP = nullptr;
+        std::atomic<float>* expScLPSlope = nullptr;
         std::atomic<float>* expExternal = nullptr;
         std::atomic<float>* expRms = nullptr;
         std::atomic<float>* expAutoRelease = nullptr;
@@ -256,6 +263,8 @@ private:
         std::atomic<float>* expKnee = nullptr;
         std::array<std::atomic<float>*, 7> expParams {};
         std::atomic<float>* mbEnabled = nullptr;
+        std::atomic<float>* mbUpDepth = nullptr;
+        std::atomic<float>* mbDownDepth = nullptr;
         std::atomic<float>* mbLowCross = nullptr;
         std::atomic<float>* mbHighCross = nullptr;
         std::atomic<float>* mbSlope = nullptr;

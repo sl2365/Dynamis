@@ -1237,7 +1237,7 @@ public:
                         templatefx::sequencer::targetPhaseParameterId(slot, bankIndex));
             }
             setName("Targets");
-            setTooltip(isEnv()?"Drop an effect parameter here. Bipolar target Depth.":"Drop a parameter label here. Left dial: Depth; right dial: Phase.");
+            setTooltip(isEnv()?"Drop an effect or sequencer/Gate parameter here. Bipolar target Depth.":"Drop a parameter label here. Left dial: Depth; right dial: Phase.");
         }
 
         void visitMidiTargetDials(const std::function<void(juce::Component&, const juce::String&, juce::Rectangle<int>, bool)>& visit)
@@ -1286,12 +1286,15 @@ public:
 
         void itemDropped(const SourceDetails& details) override
         {
-            dragOver = false;
+            dropChoice(templatefx::sequencer::targetChoiceForParameter(
+                details.description.toString().fromFirstOccurrenceOf(sequencerTargetDragPrefix,false,false)));
+        }
+
+        void dropChoice(int requested)
+        {
+            dragOver=false;
             repaint();
-            if (targetDialog != nullptr) return;
-            const int requested = templatefx::sequencer::targetChoiceForParameter(
-                details.description.toString().fromFirstOccurrenceOf(
-                    sequencerTargetDragPrefix, false, false));
+            if (targetDialog != nullptr || requested <= 0) return;
             if (isEnv())
             {
                 if (!processor.isEnvelopeTargetAssigned(requested) && !processor.addEnvelopeTarget(requested))
@@ -1623,7 +1626,7 @@ public:
             {
                 setMouseCursor(juce::MouseCursor::NormalCursor);
                 setName("Targets");
-                setTooltip(isEnv()?"Drop an effect parameter here. Bipolar target Depth.":"Drop a parameter label here. Left dial: Depth; right dial: Phase.");
+                setTooltip(isEnv()?"Drop an effect or sequencer/Gate parameter here. Bipolar target Depth.":"Drop a parameter label here. Left dial: Depth; right dial: Phase.");
                 if (showHelp != nullptr)
                     showHelp(parameterHelp("Targets", getTooltip()));
             }
@@ -2006,7 +2009,8 @@ public:
             button.getProperties().set("sequencerBankSelector", true);
             button.setButtonText("SEQ " + juce::String(choice + 1));
             button.setName("Sequencer " + juce::String(choice + 1));
-            button.setTooltip("Select the sequencer to edit; enabled sequencers run together");
+            button.setTooltip("Select the sequencer to edit; enabled sequencers run together. Drop a sequencer, Gate or ENV parameter here to assign it as a target of this bank.");
+            button.onTargetDrop=[this,choice](int target) { if(onBankTargetDrop) onBankTargetDrop(choice,target); };
             button.setClickingTogglesState(false);
             button.setToggleState(choice == bankIndex, juce::dontSendNotification);
             button.onClick = [this, choice] { if (onBankSelected != nullptr) onBankSelected(choice); };
@@ -2489,6 +2493,8 @@ public:
     }
     std::function<void()> onAnimateChanged;
     std::function<void(int)> onBankSelected;
+    std::function<void(int,int)> onBankTargetDrop;
+    void addBankTarget(int choice) { targets.dropChoice(choice); }
     std::function<void(bool)> onEnvViewChanged;
     void setEnvView(bool enabled)
     {
@@ -2517,8 +2523,10 @@ public:
         {
             const auto parameterId = label.parameterIdProvider != nullptr
                 ? label.parameterIdProvider() : juce::String();
-            const int assignedBank = processor.assignedSequencerBank(templatefx::sequencer::targetChoiceForParameter(parameterId));
-            label.setTargetAppearance(assignedBank >= 0, assignedBank >= 0 ? processor.sequencerColour(assignedBank) : accent);
+            const int choice=templatefx::sequencer::targetChoiceForParameter(parameterId);
+            const int assignedBank = processor.assignedSequencerBank(choice);
+            const bool envAssigned=processor.isEnvelopeTargetAssigned(choice);
+            label.setTargetAppearance(assignedBank >= 0 || envAssigned, assignedBank >= 0 ? processor.sequencerColour(assignedBank) : envAssigned?processor.envelopeColour():accent);
         };
         update(startLabel);
         update(endLabel);
@@ -3072,7 +3080,31 @@ private:
     dca::compactRadio::LedLabelToggle bipolarButton;
     dca::compactRadio::LedLabelToggle animateButton;
     std::array<dca::compactRadio::LedLabelToggle, 4> gateModeButtons;
-    std::array<dca::compactRadio::LedLabelToggle, 3> bankButtons, bankPowerButtons;
+    class BankTargetButton final : public dca::compactRadio::LedLabelToggle, public juce::DragAndDropTarget
+    {
+    public:
+        std::function<void(int)> onTargetDrop;
+        bool isInterestedInDragSource(const SourceDetails& details) override
+        {
+            return details.description.toString().startsWith(sequencerTargetDragPrefix)
+                && templatefx::sequencer::isModulatorDestination(choice(details));
+        }
+        void itemDragEnter(const SourceDetails&) override { setState(juce::Button::buttonOver); repaint(); }
+        void itemDragExit(const SourceDetails&) override { setState(juce::Button::buttonNormal); repaint(); }
+        void itemDropped(const SourceDetails& details) override
+        {
+            setState(juce::Button::buttonNormal);
+            if (isInterestedInDragSource(details) && onTargetDrop) onTargetDrop(choice(details));
+        }
+    private:
+        static int choice(const SourceDetails& details)
+        {
+            return templatefx::sequencer::targetChoiceForParameter(
+                details.description.toString().fromFirstOccurrenceOf(sequencerTargetDragPrefix,false,false));
+        }
+    };
+    std::array<BankTargetButton,3> bankButtons;
+    std::array<dca::compactRadio::LedLabelToggle,3> bankPowerButtons;
     CircularTextToggle rangeLinkButton;
     juce::uint32 lastUserRefresh = 0;
     int displayedWaveform = -1;
@@ -4384,6 +4416,10 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
     limiterDials[5] = addDial("limKnee", "KNEE", "Softens the transition into limiting below the ceiling. Zero retains the hard knee.");
     limiterDials[6] = addDial("limTransientShape", "TRANSIENT SHAPE", "Shapes the anticipatory gain ramp: negative is sharper, positive starts attenuation sooner. Requires Lookahead.");
     limiterDials[7] = addDial("limReleaseShape", "RELEASE SHAPE", "Changes recovery shape: negative starts faster, positive starts more gently. Zero retains the original exponential release.");
+    ottDials[0]=addDial("mbUpDepth","UPWARD STRENGTH","Scale upward compression gain across the three bands. 0% disables upward lift; 100% retains the full per-band curve.");
+    ottDials[1]=addDial("mbDownDepth","DOWNWARD STRENGTH","Scale downward compression gain reduction across the three bands. 0% disables downward reduction; 100% retains the full per-band curve.");
+    ottDials[0]->label.setText("UP",juce::dontSendNotification);
+    ottDials[1]->label.setText("DOWN",juce::dontSendNotification);
     mbCrossDials[0] = addDial("mbLowCross", "LOW/MID", "Low and mid band crossover frequency.");
     mbCrossDials[1] = addDial("mbHighCross", "MID/HIGH", "Mid and high band crossover frequency.");
     mbCrossDials[0]->label.setText("LO/MID", juce::dontSendNotification);
@@ -4436,6 +4472,7 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
         dial->slider.valueFromTextFunction = [](const juce::String& text) { return text.getDoubleValue(); };
         dial->slider.updateText();
     };
+    for(auto* dial:ottDials) setUnits(dial,"%",1);
     setUnits(compAdvancedDials[2], "%", 1);
     setUnits(compCharacterDials[0], " dB", 1);
     setUnits(compCharacterDials[1], "%", 1);
@@ -4607,6 +4644,77 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
         box.getProperties().set("compactClosedCombo", true);
         box.getProperties().set("midiLearnId", id);
         content.addAndMakeVisible(box);
+    };
+    const std::array<const char*,4> slopeIds {"compScHPSlope", "compScLPSlope", "expScHPSlope", "expScLPSlope"};
+    for (size_t i=0; i<detectorSlopeBoxes.size(); ++i)
+    {
+        auto& box=detectorSlopeBoxes[i];
+        const bool high=(i%2)==0;
+        for (int choice=0;choice<5;++choice)
+            box.addItem(juce::String(high?"HP ":"LP ") + juce::String(std::array<int,5>{6,12,24,48,72}[static_cast<size_t>(choice)]) + " dB", choice+1);
+        setupSlope(box, slopeIds[i], high?"Sidechain Highpass Slope":"Sidechain Lowpass Slope",
+            "Select detector filter steepness in dB per octave. 6 dB preserves the original response; 12, 24, 48 and 72 dB/oct use Butterworth filters.");
+        detectorSlopeAttachments[i]=std::make_unique<dca::SortedChoiceAttachment>(*processor.parameters.getParameter(slopeIds[i]),box);
+    }
+    limThresholdCeilingLink=std::make_unique<CircularTextToggle>();
+    limThresholdCeilingLink->setName("Link Threshold and Ceiling");
+    limThresholdCeilingLink->setTooltip("Link Threshold and Ceiling so manual knob gestures move both by the same dB change, retaining their gain difference. Stops at the first limit.");
+    limThresholdCeilingLink->setClickingTogglesState(true);
+    auto& linkProperties=limThresholdCeilingLink->getProperties();
+    linkProperties.set("rangeLinkIcon",true);
+    linkProperties.set("yellowActive",true);
+    linkProperties.set("compactRangeLink",true);
+    linkProperties.set("activeColour",controlAccentColour.toString());
+    linkProperties.set("midiLearnId","limThresholdCeilingLink");
+    content.addAndMakeVisible(*limThresholdCeilingLink);
+    limThresholdCeilingLinkAttachment=std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+        processor.parameters,"limThresholdCeilingLink",*limThresholdCeilingLink);
+    // Only link genuine slider gestures; host or preset recall must never
+    // overwrite either saved parameter. Other automated values stay independent.
+    for (int index=0;index<2;++index)
+    {
+        auto& slider=limiterDials[static_cast<size_t>(index)]->slider;
+        slider.onDragStart=[this,index]
+        {
+            if (!limThresholdCeilingLink->getToggleState()) return;
+            linkedLimiterGesture=index;
+            linkedLimiterOffset=limiterDials[1]->slider.getValue()-limiterDials[0]->slider.getValue();
+        };
+        slider.onDragEnd=[this] { linkedLimiterGesture=-1; };
+        const auto old=slider.onValueChange;
+        slider.onValueChange=[this,index,old]
+        {
+            if (old) old();
+            if (movingLinkedLimiter || linkedLimiterGesture!=index || !limThresholdCeilingLink->getToggleState()) return;
+            const juce::ScopedValueSetter<bool> guard(movingLinkedLimiter,true);
+            auto& threshold=limiterDials[0]->slider;
+            auto& ceiling=limiterDials[1]->slider;
+            const double low=juce::jmax(threshold.getMinimum(),ceiling.getMinimum()-linkedLimiterOffset);
+            const double high=juce::jmin(threshold.getMaximum(),ceiling.getMaximum()-linkedLimiterOffset);
+            const double t=juce::jlimit(low,high,index==0?threshold.getValue():ceiling.getValue()-linkedLimiterOffset);
+            threshold.setValue(t,juce::sendNotificationSync);
+            ceiling.setValue(t+linkedLimiterOffset,juce::sendNotificationSync);
+        };
+    }
+    setupButton(ottSetupButton,"SET","OTT-style Multiband Setup",
+        "Set the three existing MBC bands to an aggressive upward/downward compression starting point. Only MBC controls are changed; adjust each band afterwards.");
+    ottSetupButton.setClickingTogglesState(false);
+    ottSetupButton.onClick=[this] { applyOttSetup(); };
+    setupButton(ottViewButton,"OTT","OTT Controls","Show independent upward/downward strength knobs and the OTT-style setup button. Does not change the sound.");
+    ottView=processor.getInstanceOttView();
+    ottViewButton.setToggleState(ottView,juce::dontSendNotification);
+    ottViewButton.setClickingTogglesState(true);
+    ottViewButton.onClick=[this]
+    {
+        ottView=ottViewButton.getToggleState();
+        processor.setInstanceOttView(ottView);
+        ottSetupButton.setVisible(ottView && !presetBrowserOpen && fxView==FxView::multiband);
+        for(auto* dial:ottDials)
+        {
+            dial->label.setVisible(ottSetupButton.isVisible());
+            dial->slider.setVisible(ottSetupButton.isVisible());
+        }
+        repaint();
     };
     compModeBox.addItem("Both", 3);
     compModeBox.addItem("Down", 1);
@@ -5083,7 +5191,7 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
     randomButton.getProperties().set(
         "activeColour", knobIndicatorColour.toString());
     randomButton.setTooltip(
-        "Randomise threshold, ratio, knee, attack and release. Other parameters stay unchanged.");
+        "Randomise useful sound-shaping parameters of the selected effect only. Other effects, master gain/mix, power, routing and modulation stay unchanged.");
     randomButton.onClick = [this] { randomiseEffectParameters(); };
     content.addAndMakeVisible(randomButton);
 
@@ -5130,6 +5238,12 @@ DynamisAudioProcessorEditor::DynamisAudioProcessorEditor(DynamisAudioProcessor& 
             updateSequencerTargetHighlights();
         };
 
+        panel->onBankTargetDrop=[this](int destinationBank,int target)
+        {
+            if (destinationBank>=0 && destinationBank<static_cast<int>(sequencerPanels.size()))
+                if (auto& destination=sequencerPanels[static_cast<size_t>(destinationBank)]) destination->addBankTarget(target);
+            updateSequencerTargetHighlights();
+        };
         panel->onBankSelected = [this](int choice)
         {
             if (sequencerPanel == sequencerPanels[static_cast<size_t>(choice)].get()) return;
@@ -5409,8 +5523,8 @@ DynamisAudioProcessorEditor::Dial* DynamisAudioProcessorEditor::addDial(
         else if (key == "mbLowCross") offset = 40.0;
         else if (key == "mbHighCross") offset = 300.0;
         else if (key == "expHold") offset = 15.0;
-        else if (key == "compScHP") offset = 40.0;
-        else if (key == "compScLP") offset = 350.0;
+        else if (key.endsWith("ScHP")) offset = 40.0;
+        else if (key.endsWith("ScLP")) offset = 350.0;
         if (offset > 0.0)
         {
             const auto original = dial->slider.getNormalisableRange();
@@ -5682,6 +5796,9 @@ void DynamisAudioProcessorEditor::updatePresetBrowserVisibility()
         control->setVisible(!presetBrowserOpen);
     const bool mbPage = !presetBrowserOpen && fxView == FxView::multiband;
     mbSlopeBox.setVisible(mbPage);
+    ottViewButton.setVisible(mbPage);
+    ottSetupButton.setVisible(mbPage && ottView);
+    for(auto* dial:ottDials) { dial->label.setVisible(mbPage && ottView); dial->slider.setVisible(mbPage && ottView); }
     mbHighSlopeBox.setVisible(mbPage);
     for (size_t band = 0; band < dynamis::bandCount; ++band)
     {
@@ -5693,6 +5810,7 @@ void DynamisAudioProcessorEditor::updatePresetBrowserVisibility()
         mbAutoReleaseButtons[band].setVisible(mbPage);
     }
     const bool expPage = !presetBrowserOpen && fxView == FxView::expander;
+    detectorSlopeBoxes[2].setVisible(expPage); detectorSlopeBoxes[3].setVisible(expPage);
     expGateButton.setVisible(expPage);
     expExternalButton.setVisible(expPage);
     expRmsButton.setVisible(expPage);
@@ -5701,6 +5819,7 @@ void DynamisAudioProcessorEditor::updatePresetBrowserVisibility()
     for (auto& radio : expKneeRadios) radio.setVisible(expPage);
     limAutoButton.setVisible(!presetBrowserOpen && fxView == FxView::limiter);
     const bool limPage = !presetBrowserOpen && fxView == FxView::limiter;
+    limThresholdCeilingLink->setVisible(limPage);
     limLookaheadHeading.setVisible(limPage);
     limOversamplingHeading.setVisible(limPage);
     for (auto& radio : limLookaheadRadios) radio.setVisible(limPage);
@@ -5709,6 +5828,7 @@ void DynamisAudioProcessorEditor::updatePresetBrowserVisibility()
     limMatchButton.setVisible(limPage);
     limStatsResetButton.setVisible(limPage);
     const bool compPage = !presetBrowserOpen && fxView == FxView::compressor;
+    detectorSlopeBoxes[0].setVisible(compPage); detectorSlopeBoxes[1].setVisible(compPage);
     compModeBox.setVisible(compPage);
     compRmsButton.setVisible(compPage);
     compAutoButton.setVisible(compPage);
@@ -5933,19 +6053,63 @@ void DynamisAudioProcessorEditor::updateAnimatedParameterDisplays()
         showToggle(mbBandPowerButtons[band], liveValue(dynamis::bandBypassIds[band]), true);
 }
 
+void DynamisAudioProcessorEditor::applyOttSetup()
+{
+    const auto set=[this](const char* id,float value) {setParameterActualValue(processor.parameters.getParameter(id),value);};
+    set("mbLowCross",120); set("mbHighCross",3200);
+    set("mbUpDepth",100); set("mbDownDepth",100);
+    set("mbSlope",2); set("mbHighSlope",0);
+    const std::array<float,3> thresholds {-28,-33,-38}, attacks {8,4,1.5f}, releases {140,90,60};
+    for (size_t band=0;band<3;++band)
+    {
+        const auto& ids=dynamis::bandIds[band];
+        set(ids[0],thresholds[band]); set(ids[1],10); set(ids[2],6);
+        set(ids[3],attacks[band]); set(ids[4],releases[band]); set(ids[5],0);
+        set(dynamis::bandModeIds[band],2); set(dynamis::bandRmsIds[band],1);
+        set(dynamis::bandMixIds[band],70); set(dynamis::bandLinkIds[band],4);
+        set(dynamis::bandAutoReleaseIds[band],0);
+    }
+    information.setText("OTT | Aggressive three-band upward/downward compression setup. Fine-tune each band's MIX, ratio, threshold and timing to taste.",juce::dontSendNotification);
+}
+
 void DynamisAudioProcessorEditor::randomiseEffectParameters()
 {
     juce::Random random;
-    const auto set = [this](const char* id, float value)
-    { setParameterActualValue(processor.parameters.getParameter(id), value); };
-    set("threshold", -30.0f + 24.0f * random.nextFloat());
-    set("ratio", 2.0f + 6.0f * random.nextFloat());
-    set("knee", 12.0f * random.nextFloat());
-    set("compAttack", 1.0f + 39.0f * random.nextFloat());
-    set("compRelease", 40.0f + 360.0f * random.nextFloat());
-    information.setText(
-        "RANDOMISE | Compressor timing and curve randomised.\nGAIN, MIX, OUT, Power and the complete sequencer remain unchanged.",
-        juce::dontSendNotification);
+    const auto set=[this](const char* id,float value) {setParameterActualValue(processor.parameters.getParameter(id),value);};
+    const auto range=[&](const char* id,float lo,float hi) {set(id,lo+(hi-lo)*random.nextFloat());};
+    juce::String name;
+    switch (fxView)
+    {
+        case FxView::compressor:
+            name="Compressor";
+            range("threshold",-30,-6); range("ratio",2,8); range("knee",0,12);
+            range("compAttack",1,40); range("compRelease",40,400);
+            range("compPunch",0,45); range("compDrive",0,6); range("compBlend",50,100);
+            break;
+        case FxView::multiband:
+            name="Multiband";
+            range("mbLowCross",100,350); range("mbHighCross",1500,5000);
+            for (size_t band=0;band<3;++band)
+            {
+                const auto& ids=dynamis::bandIds[band];
+                range(ids[0],-32,-12); range(ids[1],2,7); range(ids[2],0,12);
+                range(ids[3],1,35); range(ids[4],40,350); range(dynamis::bandMixIds[band],50,100);
+            }
+            break;
+        case FxView::expander:
+            name="Expander";
+            range("expThreshold",-55,-20); range("expRatio",1.5f,5);
+            range("expRange",12,45); range("expAttack",1,35); range("expHold",0,60);
+            range("expRelease",40,350); range("expHysteresis",0,8);
+            break;
+        case FxView::limiter:
+            name="Limiter";
+            if (!limThresholdCeilingLink->getToggleState()) range("limThreshold",-12,-1);
+            range("limRelease",40,350); range("limLink",65,100); range("limHold",0,25);
+            range("limKnee",0,6); range("limReleaseShape",-40,40); range("limTransientShape",-40,40);
+            break;
+    }
+    information.setText("RANDOMISE | "+name+" sound-shaping controls randomised.\nOther effects, power, routing, output ceiling and modulation are unchanged.",juce::dontSendNotification);
 }
 
 void DynamisAudioProcessorEditor::loadFavouritePresets()
@@ -7138,7 +7302,7 @@ void DynamisAudioProcessorEditor::paint(juce::Graphics& g)
         const auto displayTextInk = templateTheme::colour(palette, templateTheme::displayText);
         const auto displayBackgroundInk = templateTheme::colour(palette, templateTheme::displayBackground);
         // Crossover frequency regions, not a spectral analyser.
-        const juce::Rectangle<float> frequencyPlot(27.0f, 86.0f, 128.0f, 63.0f);
+        const juce::Rectangle<float> frequencyPlot(27.0f, 86.0f, 128.0f, 57.0f);
         const auto frequencyX = [&frequencyPlot](float hz)
         {
             return frequencyPlot.getX() + frequencyPlot.getWidth()
@@ -7158,7 +7322,7 @@ void DynamisAudioProcessorEditor::paint(juce::Graphics& g)
         const bool anySolo = std::any_of(mbSoloButtons.begin(), mbSoloButtons.end(),
             [](const auto& button) { return button.getToggleState(); });
         g.setColour(displayBackgroundInk);
-        g.fillRect(frequencyPlot);
+        if (!ottView) g.fillRect(frequencyPlot);
         g.setFont(juce::FontOptions(9.0f));
         for (size_t band = 0; band < dynamis::bandCount; ++band)
         {
@@ -7166,16 +7330,16 @@ void DynamisAudioProcessorEditor::paint(juce::Graphics& g)
             const bool processing = audible && (effectivePower(mbBandPowerButtons[band], dynamis::bandBypassIds[band], true) || mbSoloButtons[band].getToggleState());
             const auto bandTextInk = audible ? textInk : sequencerDisabledText(mbPowerButton);
             const juce::Rectangle<float> region(edges[band], frequencyPlot.getY(), edges[band + 1] - edges[band], frequencyPlot.getHeight());
-            if (mbOn)
+            if (mbOn && !ottView)
             {
                 g.setColour(templateTheme::colour(palette, regionRoles[band]).withAlpha(audible ? (band == 1 ? 0.20f : 0.11f) : 0.04f));
                 g.fillRect(region);
             }
             const auto meterTextInk = audible ? displayTextInk : displayTextInk.interpolatedWith(displayBackgroundInk, 0.52f);
             g.setColour(meterTextInk);
-            if (region.getWidth() >= juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), bandNames[band]) + 4.0f)
+            if (!ottView && region.getWidth() >= juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), bandNames[band]) + 4.0f)
                 g.drawText(bandNames[band], region.toNearestInt().reduced(2), juce::Justification::centred, false);
-            if (band != 0 && mbOn)
+            if (!ottView && band != 0 && mbOn)
             {
                 g.setColour(templateTheme::colour(palette, templateTheme::crossoverLine).withAlpha(0.9f));
                 g.drawLine(edges[band], frequencyPlot.getY(), edges[band], frequencyPlot.getBottom(), 1.0f);
@@ -7310,6 +7474,8 @@ void DynamisAudioProcessorEditor::resized()
     placeAutomaticButton(compAutoReleaseButton, compressorDials[4]);
     compExternalButton.setBounds(443, 65, 65, 17);
     compModeBox.setBounds(514, 65, 65, 17);
+    for (size_t i=0;i<detectorSlopeBoxes.size();++i)
+        detectorSlopeBoxes[i].setBounds(585+static_cast<int>(i%2)*100,65,96,17);
     sidechainListenButton.setBounds(49, 65, 150, 16);
     // EXP shares COMP's exact knob grid; the sixth column is reserved for KNEE.
     for (int i = 0; i < static_cast<int>(expanderDials.size()); ++i)
@@ -7333,6 +7499,7 @@ void DynamisAudioProcessorEditor::resized()
     placeDial(limiterDials[6], 406 + limiterShiftX + 3 * dynamicsColumnPitch, 84, dynamicsDialWidth, dynamicsDialHeight);
     placeDial(limiterDials[7], 406 + limiterShiftX + 3 * dynamicsColumnPitch, 84 + dynamicsRowPitch, dynamicsDialWidth, dynamicsDialHeight);
     placeAutomaticButton(limAutoButton, limiterDials[2]);
+    limThresholdCeilingLink->setBounds(455,109,18,18);
     limMatchButton.setBounds(160, 203, 22, 22);
     limStatsResetButton.setBounds(184, 203, 22, 22);
     // Radio options must run vertically. Use the established compact radio
@@ -7361,6 +7528,10 @@ void DynamisAudioProcessorEditor::resized()
     placeChoiceColumn(limOversamplingHeading, limOversamplingRadios, osX, 64);
     limTruePeakButton.setBounds(osX + dca::compactRadio::headingInset, 198, 34, 18);
     mbSlopeBox.setBounds(27, 65, 62, 17);
+    ottViewButton.setBounds(27,146,62,15);
+    ottSetupButton.setBounds(93,146,62,15);
+    placeDial(ottDials[0],56,84,70,48);
+    placeDial(ottDials[1],126,84,70,48);
     mbHighSlopeBox.setBounds(93, 65, 62, 17);
     placeDial(mbCrossDials[0], 56, 162, 70, 48);
     placeDial(mbCrossDials[1], 126, 162, 70, 48);
@@ -7504,6 +7675,7 @@ void DynamisAudioProcessorEditor::timerCallback()
     };
     dimDials(compressorDials, effectivePower(compPowerButton, "compEnabled", false));
     dimDials(compAdvancedDials, effectivePower(compPowerButton, "compEnabled", false));
+    for (size_t i=0;i<detectorSlopeBoxes.size();++i) dimControl(detectorSlopeBoxes[i], i<2?effectivePower(compPowerButton,"compEnabled"):effectivePower(expPowerButton,"expEnabled"));
     dimDials(compCharacterDials, effectivePower(compPowerButton, "compEnabled", false));
     dimControl(compRmsButton, effectivePower(compPowerButton, "compEnabled", false));
     dimControl(compModeBox, effectivePower(compPowerButton, "compEnabled", false));
@@ -7550,6 +7722,7 @@ void DynamisAudioProcessorEditor::timerCallback()
     if (expRmsButton.getButtonText() != expDetectionCaption) expRmsButton.setButtonText(expDetectionCaption);
     dimDials(expDetectorDials, effectivePower(expPowerButton, "expEnabled", false));
     dimDials(limiterDials, effectivePower(limPowerButton, "limEnabled", false));
+    dimControl(*limThresholdCeilingLink,effectivePower(limPowerButton,"limEnabled"));
     dimControl(limAutoButton, effectivePower(limPowerButton, "limEnabled", false));
     const bool limOn = effectivePower(limPowerButton, "limEnabled", false);
     dimControl(limLookaheadHeading, limOn);
@@ -7562,6 +7735,8 @@ void DynamisAudioProcessorEditor::timerCallback()
     dimControl(limiterDials[6]->slider, transientActive);
     dimControl(limiterDials[6]->label, transientActive);
     dimDials(mbCrossDials, effectivePower(mbPowerButton, "mbEnabled", false));
+    dimDials(ottDials, effectivePower(mbPowerButton, "mbEnabled", false));
+    dimDials(ottDials, effectivePower(mbPowerButton,"mbEnabled"));
     dimControl(mbSlopeBox, effectivePower(mbPowerButton, "mbEnabled", false));
     dimControl(mbHighSlopeBox, effectivePower(mbPowerButton, "mbEnabled", false));
     const bool anySolo = std::any_of(mbSoloButtons.begin(), mbSoloButtons.end(),

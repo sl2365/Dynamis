@@ -34,7 +34,7 @@ inline float labelLedDiameter(const juce::ToggleButton& button)
 
 // The layout cell may include empty space for alignment, but only the visible
 // LED-to-text span is interactive. Keep that span independent of the glow.
-class LedLabelToggle final : public juce::ToggleButton
+class LedLabelToggle : public juce::ToggleButton
 {
 public:
     LedLabelToggle() { setMouseCursor(juce::MouseCursor::PointingHandCursor); }

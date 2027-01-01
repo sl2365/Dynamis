@@ -1,5 +1,14 @@
 # Dynamis — Changelog
 
+## v1.31.6 — 2027-01-01
+
+- Add OTT-style MBC setup and independent upward/downward strengths, preserving the existing compressor topology and defaults.
+- Link limiter threshold and ceiling during knob drags, preserving their dB difference.
+- Extend both COMP and EXP sidechain filter ranges and add independent 6/12/24/48/72 dB/octave slopes. Legacy defaults retained.
+- Randomise only the selected effect, leaving global and inactive FX parameters intact.
+- Allow ENV targets to include sequencer/Gate controls and allow direct drops onto SEQ bank selectors. Evaluate cross-modulator timing through the previous-block snapshot.
+- Append two MBC targets (schema 4) without changing existing indices.
+
 ## v1.31.5 — 2026-12-31
 
 - Port Template v0.1.91 sequencer, true-zero Gate timing, ENV follower, Direction Mode and unclipped LED halo implementation. Preserve Dynamis controls and tuned existing rotary travel, with the shared smooth GUI mapping for new ENV/skewed rotaries.

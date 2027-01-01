@@ -194,6 +194,17 @@ private:
     std::array<SteppedComboBox, dynamis::bandCount> mbModeBoxes, mbLinkBoxes;
     std::array<std::unique_ptr<dca::SortedChoiceAttachment>, dynamis::bandCount> mbModeAttachments, mbLinkAttachments;
     SteppedComboBox mbSlopeBox, mbHighSlopeBox, compModeBox;
+    std::array<SteppedComboBox, 4> detectorSlopeBoxes;
+    std::array<std::unique_ptr<dca::SortedChoiceAttachment>, 4> detectorSlopeAttachments;
+    std::unique_ptr<juce::ToggleButton> limThresholdCeilingLink;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> limThresholdCeilingLinkAttachment;
+    bool movingLinkedLimiter = false;
+    int linkedLimiterGesture = -1;
+    double linkedLimiterOffset = 0;
+    juce::ToggleButton ottSetupButton, ottViewButton;
+    std::array<Dial*,2> ottDials {};
+    bool ottView = false;
+    void applyOttSetup();
     std::array<dca::compactRadio::LedLabelToggle, dynamis::expanderKneeWidths.size()> expKneeRadios;
     std::array<dca::compactRadio::LedLabelToggle, dynamis::lookaheadTimesMs.size()> limLookaheadRadios;
     std::array<dca::compactRadio::LedLabelToggle, dynamis::limiterOversamplingFactors.size()> limOversamplingRadios;
